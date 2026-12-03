@@ -1,10 +1,9 @@
 # Goal steps expanded — 32/100 is not "one step left" (documentation only; no points)
 
 GOAL.md steps 1–6 stay the local/test-profile path. They do not close the
-tracker. Steps 8–30 are the remaining rows (routing through rewrite
-readiness). Step 7 is explicit: the negotiation finish edit at f17f357 is
-not production finish. Next code work is step 8, `routing`, not another
-finish-latch edit. **32/100; CANNOT JOIN.**
+tracker. Steps 8–25 are **No server**. Steps 26–29 are **Server** (isolated
+21.1.248 only). Step 7 is not production finish. Next code work is step 8,
+`routing`. **32/100; CANNOT JOIN.**
 
 --- Prior checkpoint follows ---
 

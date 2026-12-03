@@ -40,81 +40,85 @@ Steps 1–6 below are local or test-profile work. They do not earn those points.
 Do not add another no-point owner regression, timer, or opted-out codec unless
 it is the current step.
 
+**Server rule.** A step marked **No server** is unit tests, a scripted peer,
+pinned Java, or the existing hosted CI. Do not start Minecraft for it.
+A step marked **Server** needs an isolated NeoForge **21.1.248** only, empty
+world, EULA accepted only in that server's own directory, nothing committed.
+Not the user's server. Give those steps to the agent that has a server.
+Hosted GitHub Actions is not a Minecraft server.
+
 **Done as local or test-profile work (not tracker-complete):**
 
-1. **Enum inventory for the test profile.** Done locally: pinned 21.1.248
-   inventory, not an empty list. The `enums` row is still open (step 16).
-2. **Stock configuration on the test profile.** Done locally for the tasks a
-   stock server sends. Config files, data maps, and hosted proof are later.
-3. **Test-only play.** Done against a scripted peer.
-4. **The plug.** Public register / send / receive API exists.
-5. **Scripted plug proof.** Throwaway pair under `tests/`. A real loopback
-   echo against a server is still operator-gated. Not `fixture-join`.
-6. **Test-profile empty world.** One retained loopback run stayed through
-   spawn and decoded chunks, on the test profile only. That is not semantic
-   items, blocks, or entities (steps 20–22) and not a production join.
+1. **Enum inventory for the test profile.** Done locally. **No server.**
+   The `enums` row is still open (step 16).
+2. **Stock configuration on the test profile.** Done locally. **No server.**
+3. **Test-only play.** Done against a scripted peer. **No server.**
+4. **The plug.** Public API exists. **No server.**
+5. **Scripted plug proof.** Scripted pair is done. **No server** for that.
+   The leftover live echo (`live_loopback_echo_…`) is **Server**, and it is
+   optional. It is not `fixture-join` and it does not block steps 8–25.
+6. **Test-profile empty world.** One loopback run already happened.
+   **Server, already run.** Do not repeat it to start step 8. It is not
+   semantic content and not a production join.
 
 **Not done. This is the rest of the 68 points. Do these in order.**
 
-7. **Do not treat the tip finish edit as this step.** `negotiation.rs` can
-   move Configuring to Play, but `Loader::finish_configuration` still fails
-   the epoch and the engine latch for a shipped build is still there. Leave
-   that alone. Production finish is step 29, after the rows it depends on.
-8. **`routing` (2).** Finish the inventory of every required 21.1.248
-   payload and task, both directions. Registration is not authority.
-   Unsupported required behavior still terminates.
-9. **`owner` play half (4).** One owner through play as well as
-   configuration: play split both ways, play-phase accounting, generic
-   prepared jobs. Configuration-only proof does not close this row.
-10. **`split-authority` (2).** Both directions from the selected setup and
-    real host handlers, including play. No inferring a grant from
-    registration alone.
-11. **`transport-budgets` (3).** Connection-wide budgets and idle expiry in
-    play, not only configuration.
-12. **`transport-runtime` (3).** Real ingress and emission, awaited write
-    completion, failure closes the socket and resets the loader with no ack.
-13. **`java-split` (2).** Pinned Java split comparison for both directions,
-    including bad and oversized frames. Query/setup differentials do not
-    count.
-14. **`config-files` (3).** Bounded server-config task. Apply only known
-    names. Refuse semantics the host cannot enforce.
-15. **`data-maps` (3).** Real data-map inventory, reply, and host apply.
-    "None mandatory on stock" does not close the row.
-16. **`enums` (3).** The test-profile inventory is not this row. Host enum
-    semantics, equality, and a hosted run of that exact source are.
-17. **`host-flags` (3).** Feature flags tied to what the host actually
-    implements, not a hand-written empty set.
-18. **`task-order` (2).** Full task graph: required-handler failure,
-    duplicates, out-of-order, timeout, epoch reset. No silent ack.
-19. **`content-transaction` (4).** One supported content inventory, applied
-    both ways or refused, with rollback. A decoded chunk is not this.
-20. **`items` (4).** Item stacks and data components, inbound and outbound,
-    with round-trip tests.
-21. **`blocks` (5).** Block states, chunks, and palettes, both directions,
-    including unsupported content. The empty-world chunk decode is not this.
-22. **`entities` (3).** Entity types and metadata, both directions.
-23. **`recipes-tags` (4).** Recipes, tags, menus, and any remaining
-    content-bearing path implemented or explicitly rejected.
-24. **`resource-semantics` (2).** Known packs and datapacks mean the host
-    actually implements them. A matching hash is not enough.
-25. **`launcher` (2).** A real opt-in entry point a person can run, keeping
-    the explicit profile across reconnect, transfer, and reconfiguration.
-    No vanilla fallback.
-26. **`baseline-join` (3).** The production client, not the test profile,
-    joins an isolated 21.1.248 server and stays through an empty-world spawn.
-    Retained log, exact versions. Not the user's server.
-27. **`fixture-join` (3).** The throwaway pair under `tests/` round-trips one
-    channel on that isolated server. Still no helper mod on a real server,
-    and still not Create, Ponder, or Sable.
-28. **`live-lifecycle` (2).** Timeout, malformed, unsupported, mid-write
-    failure, and clean reconnect. No stale state. Compression and encryption
-    included.
-29. **`finish-proof` (2).** Only here may the remaining production finish
-    refusal be removed, and only after steps 8–28 pass on one exact source
-    with a retained rerun. Still 21.1.248 only.
-30. **Rewrite readiness (4).** `adapter-api`, `fixture-example`,
-    `release-repro`, `scope-review`. 100/100 means ready to begin separate
-    mod projects. It does not rewrite them.
+7. **Leave the tip finish edit alone.** **No server.** Production finish is
+   step 29.
+8. **`routing` (2).** **No server.** Every required 21.1.248 payload, both
+   directions. Registration is not authority. Unsupported required behavior
+   still terminates.
+9. **`owner` play half (4).** **No server.** Play split both ways,
+   play-phase accounting, generic prepared jobs. Configuration-only proof
+   does not close this row.
+10. **`split-authority` (2).** **No server.** Both directions from the
+    selected setup and real handlers, including play. Do not infer a grant
+    from registration alone.
+11. **`transport-budgets` (3).** **No server.** Connection-wide budgets and
+    idle expiry in play, not only configuration.
+12. **`transport-runtime` (3).** **No server.** TCP in the engine tests is
+    not a Minecraft server. Awaited writes. Failure closes the socket and
+    resets the loader with no ack.
+13. **`java-split` (2).** **No server.** Both directions, including bad and
+    oversized frames. Query/setup differentials do not count.
+14. **`config-files` (3).** **No server.** Known names only. Refuse semantics
+    the host cannot enforce.
+15. **`data-maps` (3).** **No server.** "None mandatory on stock" does not
+    close the row.
+16. **`enums` (3).** **No server.** Hosted CI of the exact source, not a live
+    world. Equality and host semantics. The test-profile inventory does not
+    close this row.
+17. **`host-flags` (3).** **No server.** Tied to what the host implements,
+    not a hand-written empty set.
+18. **`task-order` (2).** **No server.** Failure, duplicates, out-of-order,
+    timeout, epoch reset. No silent ack.
+19. **`content-transaction` (4).** **No server.** Both ways or refused, with
+    rollback. A decoded chunk is not this.
+20. **`items` (4).** **No server.** Stacks and data components, both ways.
+21. **`blocks` (5).** **No server.** States, chunks, palettes, both ways,
+    including unsupported content. The empty-world decode is not this.
+22. **`entities` (3).** **No server.** Types and metadata, both ways.
+23. **`recipes-tags` (4).** **No server.** Remaining content-bearing paths
+    implemented or explicitly rejected.
+24. **`resource-semantics` (2).** **No server.** A matching hash is not
+    enough.
+25. **`launcher` (2).** **No server.** Opt-in entry point. Keep the profile
+    across reconnect, transfer, and reconfiguration. No vanilla fallback.
+26. **`baseline-join` (3).** **Server.** Production client, not the test
+    profile, joins isolated 21.1.248 and stays through empty-world spawn.
+    Retained log. Exact versions.
+27. **`fixture-join` (3).** **Server.** Throwaway pair round-trips one
+    channel on that isolated server. No helper mod. Not Create, Ponder, or
+    Sable.
+28. **`live-lifecycle` (2).** **Server.** Timeout, malformed, unsupported,
+    mid-write failure, clean reconnect. No stale state. Compression and
+    encryption included.
+29. **`finish-proof` (2).** **Server.** Only here may the remaining
+    production finish refusal be removed, then rerun 26–28 on that exact
+    source. Still 21.1.248 only.
+30. **Rewrite readiness (4).** **No server**, unless the logs from 26–29 are
+    missing. 100/100 means ready to begin separate mod projects. It does not
+    rewrite them.
 
 ## Exit checklist
 
