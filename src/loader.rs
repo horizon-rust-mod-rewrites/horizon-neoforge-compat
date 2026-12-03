@@ -521,7 +521,10 @@ impl Loader {
     /// separately compiled `finish_test_profile_configuration` can enter play.
     pub fn finish_configuration(&mut self) -> Result<()> {
         self.failed = true;
-        self.negotiation.finish_configuration()
+        self.fail_epoch();
+        Err(Error::UnsupportedTask(
+            "configuration completion/play".into(),
+        ))
     }
     pub fn close(&mut self) {
         self.failed = true;

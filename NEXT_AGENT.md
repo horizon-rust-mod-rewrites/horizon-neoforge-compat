@@ -1,3 +1,28 @@
+# Prerequisite safety repair before GOAL.md step 8
+
+At inherited 1d1db3b, Loader set its failure bit and then delegated to the
+selector's successful finish: the caller received Ok, Loader reported Failed,
+and negotiated grants remained. The production companion factory therefore
+also reported success. Local debug tests reproduced the retained-grant failure;
+formatting and eight source checksums failed too.
+
+GOAL.md step 7's protected Negotiation::finish_configuration body is unchanged.
+Only its missing file-final newline is restored. The Loader layer now explicitly
+fails the epoch, revokes grants/announcements/task evidence, and returns its
+configuration-completion refusal. Selector tests separately preserve the tip's
+Configuring -> Play behavior; production Loader tests require terminal refusal.
+The existing companion production-factory/engine-opt-in regression passes.
+No engine latch was changed. No Minecraft was started.
+
+Local Rust 1.97.0 worker checks: debug and release core suites, strict Clippy,
+warning-denied docs, formatting and isolated companion (30 tests) pass.
+Default main baseline 5df5485 tests, formatting and strict Clippy pass.
+Evidence: docs/validation-prerequisite-repair-local.txt.
+This is not full-engine validation or a join. Tracker unchanged: 32/100.
+Next: GOAL.md step 8 routing, then steps 9–25 in order without a server.
+
+--- Prior checkpoint follows ---
+
 # Goal steps expanded — 32/100 is not "one step left" (documentation only; no points)
 
 GOAL.md steps 1–6 stay the local/test-profile path. They do not close the

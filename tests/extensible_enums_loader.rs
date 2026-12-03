@@ -111,7 +111,7 @@ fn sends_exact_empty_ack_after_real_equality_but_no_finish() {
     assert!(out[0].body.is_empty());
     assert!(endpoint.extensible_enums_checked());
     assert!(!endpoint.feature_flags_checked());
-    assert!(endpoint.finish_configuration().is_ok());
+    assert!(endpoint.finish_configuration().is_err());
     assert!(!endpoint.extensible_enums_checked());
     assert!(endpoint.accepted().is_empty());
 }

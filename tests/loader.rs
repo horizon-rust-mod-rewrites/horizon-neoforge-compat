@@ -35,7 +35,7 @@ fn empty_setup_can_negotiate_but_never_join() {
     assert_eq!(l.receive("c:version", &[1, 1]).unwrap()[0].body, [1, 1]);
     l.receive("c:register", &[1, 4, b'p', b'l', b'a', b'y', 0])
         .unwrap();
-    assert!(l.finish_configuration().is_ok());
+    assert!(l.finish_configuration().is_err());
     assert_eq!(l.state(), State::Failed);
 }
 #[test]
@@ -232,4 +232,59 @@ fn setup_failure_revokes_previously_accepted_handler_grants() {
     assert_eq!(l.receive(FAILURE_CHANNEL, &[0]), Err(Error::SetupFailed));
     assert!(l.accepted().is_empty());
     assert!(l.receive("demo:task", &[]).is_err());
+}
+
+#[test]
+fn production_finish_revokes_grants_and_announcements_before_returning_error() {
+    let mut l = Loader::new(
+        "1.21.1",
+        767,
+        "21.1.248",
+        vec![Registration {
+            phase: Phase::Configuration,
+            id: id("demo:task"),
+            version: "1".into(),
+            direction: Direction::Clientbound,
+            optional: false,
+            max_body: 0,
+            receive: Some(empty),
+            validate_send: None,
+        }],
+    )
+    .unwrap();
+    l.receive(QUERY_CHANNEL, &[0]).unwrap();
+    let setup = ModdedSetup {
+        phases: BTreeMap::from([(
+            ConnectionProtocol::Configuration,
+            BTreeMap::from([(
+                id("demo:task"),
+                NetworkChannel {
+                    id: id("demo:task"),
+                    chosen_version: "1".into(),
+                },
+            )]),
+        )]),
+    };
+    l.receive(SETUP_CHANNEL, &setup.encode().unwrap()).unwrap();
+    l.receive("minecraft:register", b"demo:announced\0")
+        .unwrap();
+    l.receive("c:version", &[1, 1]).unwrap();
+    l.receive("c:register", &[1, 4, b'p', b'l', b'a', b'y', 0])
+        .unwrap();
+    assert_eq!(l.accepted().len(), 1);
+    assert!(!l.peer_dinnerbone().is_empty());
+    for _ in 0..2 {
+        assert_eq!(
+            l.finish_configuration(),
+            Err(Error::UnsupportedTask(
+                "configuration completion/play".into()
+            ))
+        );
+        assert_eq!(l.state(), State::Failed);
+        assert!(l.accepted().is_empty());
+        assert!(l.peer_dinnerbone().is_empty());
+        assert!(l.peer_common().is_empty());
+        assert!(l.receive("demo:task", &[]).is_err());
+        assert!(l.receive(QUERY_CHANNEL, &[0]).is_err());
+    }
 }

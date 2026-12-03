@@ -597,7 +597,7 @@ fn the_plug_is_offered_in_the_query_but_never_active_outside_play() {
     assert!(production
         .receive(extensible_enums::DATA_CHANNEL, &enums)
         .is_err());
-    assert!(production.finish_configuration().is_ok());
+    assert!(production.finish_configuration().is_err());
     assert!(plug.activate(&production).is_err(), "no play, no plug");
     // Test profile before its finish: still configuring, still refused.
     let (plug, _) = example_mod::plug(true, &seen);
@@ -618,7 +618,7 @@ fn the_plug_is_offered_in_the_query_but_never_active_outside_play() {
     loader
         .receive(SETUP_CHANNEL, &setup.encode().unwrap())
         .unwrap();
-    assert!(loader.finish_configuration().is_ok());
+    assert!(loader.finish_configuration().is_err());
     assert!(plug.activate(&loader).is_err());
     assert!(seen.lock().unwrap().is_empty());
 }
