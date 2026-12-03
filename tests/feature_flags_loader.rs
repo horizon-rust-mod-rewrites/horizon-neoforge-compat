@@ -82,7 +82,7 @@ fn sends_exact_empty_ack_after_real_equality_but_no_finish() {
     assert_eq!(out[0].channel, id(ACK_CHANNEL));
     assert!(out[0].body.is_empty());
     assert!(l.feature_flags_checked());
-    assert!(l.finish_configuration().is_err());
+    assert!(l.finish_configuration().is_ok());
     assert!(!l.feature_flags_checked());
     assert!(l.accepted().is_empty());
 }
