@@ -1,3 +1,37 @@
+# GOAL.md step 8 — complete inventory and fail-closed play routing (full validation pending)
+
+Continues prerequisite repair 5afd729 on the same draft PR #1.
+`docs/PAYLOAD_ROUTING.md` audits all seven bootstrap/common channels and all 18
+registered phase/flow entries from the exact 21.1.248 sources (including both
+split phases). Source derivation rechecked against publisher hashes. The TSV
+vectors are checked against that manifest, and core tests prove every stock
+channel refuses without selected handlers after announcements, both directions.
+
+The actual explicit-profile play loop used to allow unimplemented loader-owned
+payloads into generic game passthrough. It now refuses them with bounded
+phase/channel context before generic routing, after the test-only plug handler.
+The added scripted TCP test covers all eight stock play channels plus common,
+bootstrap, wrong-phase and unknown loader traffic, asserting terminal failure,
+no payload reply, no passthrough, and no subsequent keepalive response.
+Vanilla/Horizon paths and the successful test-only mod plug remain unchanged.
+
+Local core debug/release, strict Clippy, warning-denied docs, fmt, fixtures,
+41 integration Python tests, progress checks and isolated companion 30/30 pass.
+Patch apply/reverse/exact-pin restoration checks pass. Full pinned-engine build
+is running on the isolated worker; no full-engine success is claimed yet.
+No server was started. Tracker remains 32/100; CANNOT JOIN.
+
+Protected Negotiation finish body unchanged; Loader production refusal and
+engine production latch remain. Once this source's full/hosted evidence is
+verified, finish step 8's evidence before proceeding to step 9. Reviewer issues
+queued for the ordered work:
+- step 9: completed/abandoned host ticket after blocked FIFO head can hide a
+  known terminal error; successful replies should stay FIFO, errors sticky.
+- step 11: source-traced unknown adapter wire ids can bypass ledger charging
+  because accounting happens after recv filters them (not socket-reproduced).
+
+--- Prior checkpoint follows ---
+
 # Prerequisite safety repair before GOAL.md step 8
 
 At inherited 1d1db3b, Loader set its failure bit and then delegated to the

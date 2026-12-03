@@ -308,7 +308,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // The transfer is the last event the game sees on this
                  // connection. A closed bundle's events are still staged on
                  // `batch` until its final packet is handled, so publish them
-@@ -1573,6 +1715,44 @@
+@@ -1573,6 +1715,62 @@
              // A far tile, straight to the sampler waiting for it.
              play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
                  far.deliver(p.data);
@@ -350,10 +350,28 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                        w.shutdown();
 +                    }
 +                }
++            }
++            // A loader-owned payload is never a generic game event. Until its
++            // play handler is implemented under the ordered owner, fail closed.
++            // Dinnerbone/common announcements and a configuration registration
++            // cannot authorize play delivery. The real plug arm above remains
++            // the only handler-backed test-profile play route.
++            play::Clientbound::CustomPayload(p)
++                if explicit.is_some_and(|e| e.profile.owns(&p.channel)) =>
++            {
++                if let Some(events) = batch.take()
++                    && !events.is_empty()
++                {
++                    publish_bundle(send, events)?;
++                }
++                return Err(Reason::plain(
++                    early_configuration::Failure("unsupported_loader_payload")
++                        .at_phase_payload("play", &p.channel),
++                ));
              }
              play::Clientbound::CustomPayload(payload) => {
                  let endpoint = crate::raw_payloads::Endpoint::client(
-@@ -1639,6 +1819,117 @@
+@@ -1639,6 +1837,117 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -471,7 +489,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1737,7 +2028,9 @@
+@@ -1737,7 +2046,9 @@
  }
 
  /// The configuration phase: registries, tags and known packs until the
@@ -482,7 +500,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +2043,148 @@
+@@ -1750,18 +2061,148 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -635,7 +653,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2216,141 @@
+@@ -1793,19 +2234,141 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -784,7 +802,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2490,14 @@
+@@ -1945,6 +2508,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -799,7 +817,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2506,19 @@
+@@ -1953,6 +2524,19 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -819,7 +837,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1994,7 +2560,23 @@
+@@ -1994,7 +2578,23 @@
                          Ok(())
                      })
                      .map_err(Reason::plain)?;
@@ -847,7 +865,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,678 @@
+@@ -0,0 +1,681 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -876,12 +894,15 @@ new file mode 100644
 +    /// The protocol identifier decoder accepts much longer identifiers than this
 +    /// endpoint. Never reflect an invalid/overlong peer channel in diagnostics.
 +    pub(crate) fn at_payload(&self, channel: &str) -> String {
++        self.at_phase_payload("configuration", channel)
++    }
++    pub(crate) fn at_phase_payload(&self, phase: &str, channel: &str) -> String {
 +        let channel = if valid_id(channel) {
 +            channel
 +        } else {
 +            "<invalid-channel>"
 +        };
-+        format!("configuration/{channel}: {self:?}")
++        format!("{phase}/{channel}: {self:?}")
 +    }
 +}
 +pub type Result<T> = std::result::Result<T, Failure>;
@@ -1344,7 +1365,7 @@ new file mode 100644
 +            failed: false,
 +        })
 +    }
-+    fn owns(&self, channel: &str) -> bool {
++    pub(crate) fn owns(&self, channel: &str) -> bool {
 +        channel.starts_with("neoforge:")
 +            || matches!(
 +                channel,
@@ -2758,7 +2779,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,4012 @@
+@@ -0,0 +1,4171 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -3982,7 +4003,10 @@ new file mode 100644
 +                    usize::from(name == "replaced"),
 +                    "{wire:?} {name}: only a completed assembly is dispatched"
 +                );
-+                assert!(!bridge_saw_split(&observed), "{wire:?} {name}: no raw fragment");
++                assert!(
++                    !bridge_saw_split(&observed),
++                    "{wire:?} {name}: no raw fragment"
++                );
 +            }
 +        }
 +    }
@@ -4102,7 +4126,10 @@ new file mode 100644
 +                        assert!(peer.recv().is_err(), "{wire:?} {name}: no reply or ack");
 +                    },
 +                );
-+                eprintln!("terminal-cleanup {wire:?} {name} ({:?}): {error}", started.elapsed());
++                eprintln!(
++                    "terminal-cleanup {wire:?} {name} ({:?}): {error}",
++                    started.elapsed()
++                );
 +                assert!(!error.is_empty(), "{wire:?} {name}: a terminal cause");
 +                assert!(
 +                    !error.contains("required_tasks_pending"),
@@ -6135,8 +6162,11 @@ new file mode 100644
 +        fn echo_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
 +            peer.send(&play_payload(OTHER, b"not for example_mod".to_vec()))
 +                .ok()?;
-+            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
-+                .ok()?;
++            peer.send(&play_payload(
++                example_mod::ECHO,
++                example_mod::encode(1, "ping"),
++            ))
++            .ok()?;
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
 +                cfg::KeepAlive { id: PLAY_KEEPALIVE },
 +            )))
@@ -6212,7 +6242,11 @@ new file mode 100644
 +            let (profile, route, seen) = plug_profile();
 +            let (result, log, events) = peer_join(&profile, mod_server);
 +            let reason = result.unwrap_or_else(|error| panic!("{}", error.text));
-+            assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
++            assert!(
++                reason.text.contains("scripted stock peer done"),
++                "{}",
++                reason.text
++            );
 +            assert!(joined(&events) && log.play_keepalive_answered);
 +            // The client offered the mod's play channel in its query.
 +            assert!(
@@ -6254,11 +6288,89 @@ new file mode 100644
 +            let (profile, _, seen) = plug_profile();
 +            let (result, log, events) = peer_join(&profile, modless_server);
 +            let error = result.err().expect("unnegotiated plug channel refused");
-+            assert!(error.text.contains("play/plug: plug_payload_refused"), "{}", error.text);
++            assert!(
++                error.text.contains("play/plug: plug_payload_refused"),
++                "{}",
++                error.text
++            );
 +            assert!(log.finish_acknowledged && joined(&events));
 +            assert!(seen.lock().unwrap().is_empty(), "never delivered");
 +            assert!(log.play_payloads.is_empty());
 +            assert!(!passthrough(&events).contains(&example_mod::ECHO.to_owned()));
++        }
++
++        #[test]
++        fn every_unimplemented_loader_play_payload_refuses_before_passthrough_or_reply() {
++            // All stock 21.1.248 play registrations, plus representative
++            // bootstrap/wrong-phase/unknown and explicit adapter channels.
++            // Core routing tests separately prove that announcements cannot
++            // manufacture handler authority.
++            const CHANNELS: &[&str] = &[
++                "neoforge:advanced_add_entity",
++                "neoforge:advanced_container_set_data",
++                "neoforge:advanced_open_screen",
++                "neoforge:auxiliary_light_data",
++                "neoforge:custom_time_packet",
++                "neoforge:registry_data_map_sync",
++                "neoforge:split",
++                "neoforge:sync_attachments",
++                "neoforge:register",
++                "neoforge:network",
++                "neoforge:modded_network_setup_failed",
++                "neoforge:config_file",
++                "neoforge:unknown",
++                "c:version",
++                "c:register",
++                "minecraft:register",
++                "minecraft:unregister",
++            ];
++            // The existing test peer takes fn pointers, so queue all channels
++            // in a deterministic order: each connection tests one first frame.
++            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++            fn unsupported_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++                let index = NEXT.load(std::sync::atomic::Ordering::SeqCst);
++                let channel = CHANNELS[index];
++                peer.send(&play_payload(channel, vec![0])).ok()?;
++                peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                    cfg::KeepAlive { id: PLAY_KEEPALIVE },
++                )))
++                .ok()?;
++                while let Ok((id, body)) = peer.recv() {
++                    let id = V767.serverbound_id_up(State::Play, id)?;
++                    if let Ok(play::Serverbound::CustomPayload(p)) =
++                        play::Serverbound::decode(id, &body)
++                    {
++                        log.play_payloads.push((p.channel, p.data));
++                    }
++                    if let Ok(play::Serverbound::KeepAlive(_)) =
++                        play::Serverbound::decode(id, &body)
++                    {
++                        log.play_keepalive_answered = true;
++                    }
++                }
++                None
++            }
++            fn unsupported_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++                stock_server_with(peer, log, &[], unsupported_play)
++            }
++            for (index, channel) in CHANNELS.iter().enumerate() {
++                NEXT.store(index, std::sync::atomic::Ordering::SeqCst);
++                let (result, log, events) = peer_join(&test_play_profile(true), unsupported_server);
++                let error = result.err().expect("unsupported loader play must fail");
++                assert!(
++                    error.text.contains("unsupported_loader_payload"),
++                    "{channel}: {}",
++                    error.text
++                );
++                assert!(error.text.contains(channel), "{channel}: {}", error.text);
++                assert!(log.finish_acknowledged && joined(&events));
++                assert!(!log.play_keepalive_answered, "{channel}: no later traffic");
++                assert!(log.play_payloads.is_empty(), "{channel}: no reply");
++                assert!(
++                    !passthrough(&events).contains(&channel.to_string()),
++                    "{channel}: no game effect"
++                );
++            }
 +        }
 +
 +        // ---- GOAL.md step 5: the isolated loopback test server (tests/loopback) ----
@@ -6270,20 +6382,31 @@ new file mode 100644
 +        /// on `example_mod:echo`, waits for (2, "pong:ping"), then disconnects
 +        /// with [`LOOPBACK_OK`]. Returns `None` so no other disconnect follows.
 +        fn loopback_twin_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
-+            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
-+                .ok()?;
++            peer.send(&play_payload(
++                example_mod::ECHO,
++                example_mod::encode(1, "ping"),
++            ))
++            .ok()?;
 +            loop {
 +                let (id, body) = peer.recv().ok()?;
 +                let id = V767.serverbound_id_up(State::Play, id)?;
-+                if let Ok(play::Serverbound::CustomPayload(p)) = play::Serverbound::decode(id, &body)
++                if let Ok(play::Serverbound::CustomPayload(p)) =
++                    play::Serverbound::decode(id, &body)
 +                {
 +                    log.play_payloads.push((p.channel, p.data));
 +                    break;
 +                }
 +            }
 +            let ok = log.play_payloads
-+                == [(example_mod::ECHO.to_owned(), example_mod::encode(2, "pong:ping"))];
-+            let reason = if ok { LOOPBACK_OK } else { "horizon loopback echo unexpected" };
++                == [(
++                    example_mod::ECHO.to_owned(),
++                    example_mod::encode(2, "pong:ping"),
++                )];
++            let reason = if ok {
++                LOOPBACK_OK
++            } else {
++                "horizon loopback echo unexpected"
++            };
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
 +                cfg::Disconnect {
 +                    reason: horizon_core::nbt::Tag::String(reason.into()),
@@ -6323,7 +6446,9 @@ new file mode 100644
 +                .parse()
 +                .map_err(|_| format!("HORIZON_LOOPBACK_ADDR {value:?} is not ip:port"))?;
 +            if !addr.ip().is_loopback() {
-+                return Err(format!("HORIZON_LOOPBACK_ADDR {addr} is not loopback; refused"));
++                return Err(format!(
++                    "HORIZON_LOOPBACK_ADDR {addr} is not loopback; refused"
++                ));
 +            }
 +            Ok(addr)
 +        }
@@ -6332,7 +6457,13 @@ new file mode 100644
 +        fn the_live_loopback_runner_refuses_any_non_loopback_address() {
 +            assert!(loopback_addr("127.0.0.1:25565").is_ok());
 +            assert!(loopback_addr("[::1]:25565").is_ok());
-+            for bad in ["10.0.0.5:25565", "192.168.1.2:25565", "8.8.8.8:25565", "example.org:25565", ""] {
++            for bad in [
++                "10.0.0.5:25565",
++                "192.168.1.2:25565",
++                "8.8.8.8:25565",
++                "example.org:25565",
++                "",
++            ] {
 +                assert!(loopback_addr(bad).is_err(), "{bad}");
 +            }
 +        }
@@ -6418,8 +6549,12 @@ new file mode 100644
 +                            }
 +                            play::Clientbound::ContainerSetSlot(c) => {
 +                                if let Some(item) = &c.item {
-+                                    self.slots
-+                                        .push((c.container, c.slot.into(), item.item, item.count));
++                                    self.slots.push((
++                                        c.container,
++                                        c.slot.into(),
++                                        item.item,
++                                        item.count,
++                                    ));
 +                                }
 +                            }
 +                            play::Clientbound::ContainerSetContent(c) => {
@@ -6427,8 +6562,12 @@ new file mode 100644
 +                                self.containers.push((c.container, c.items.len(), filled));
 +                                for (slot, item) in c.items.iter().enumerate() {
 +                                    if let Some(item) = item {
-+                                        self.slots
-+                                            .push((c.container, slot as i32, item.item, item.count));
++                                        self.slots.push((
++                                            c.container,
++                                            slot as i32,
++                                            item.item,
++                                            item.count,
++                                        ));
 +                                    }
 +                                }
 +                            }
@@ -6451,14 +6590,17 @@ new file mode 100644
 +                                let child = |i: i32, name: &str| {
 +                                    tree.nodes.get(i as usize).and_then(|n| {
 +                                        n.children.iter().copied().find(|&c| {
-+                                            tree.nodes.get(c as usize).is_some_and(|c| c.name == name)
++                                            tree.nodes
++                                                .get(c as usize)
++                                                .is_some_and(|c| c.name == name)
 +                                        })
 +                                    })
 +                                };
 +                                let showfile = child(tree.root, "config")
 +                                    .and_then(|config| child(config, "showfile"))
 +                                    .map(names);
-+                                self.commands.push((tree.nodes.len(), names(tree.root), showfile));
++                                self.commands
++                                    .push((tree.nodes.len(), names(tree.root), showfile));
 +                            }
 +                            play::Clientbound::SystemChat(chat) => {
 +                                let mut w = horizon_protocol::buf::Writer::new();
@@ -6466,7 +6608,13 @@ new file mode 100644
 +                                let shown: String = w
 +                                    .data
 +                                    .iter()
-+                                    .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
++                                    .map(|&b| {
++                                        if (0x20..0x7f).contains(&b) {
++                                            b as char
++                                        } else {
++                                            '.'
++                                        }
++                                    })
 +                                    .take(300)
 +                                    .collect();
 +                                self.system_chat.push(shown);
@@ -6493,7 +6641,8 @@ new file mode 100644
 +            };
 +            let at = |x: usize, y: usize, z: usize| section.states.get((y * 16 + z) * 16 + x);
 +            let column: Vec<i32> = (0..16).map(|y| at(0, y, 0)).collect();
-+            let uniform = (0..16).all(|x| (0..16).all(|z| (0..16).all(|y| at(x, y, z) == column[y])));
++            let uniform =
++                (0..16).all(|x| (0..16).all(|z| (0..16).all(|y| at(x, y, z) == column[y])));
 +            (column, uniform)
 +        }
 +
@@ -6506,7 +6655,12 @@ new file mode 100644
 +            addr: &str,
 +            stay: Duration,
 +            command: Option<String>,
-+        ) -> (Result<Option<Reason>, Reason>, Duration, WorldTally, Option<String>) {
++        ) -> (
++            Result<Option<Reason>, Reason>,
++            Duration,
++            WorldTally,
++            Option<String>,
++        ) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
 +            let root = std::env::temp_dir().join(format!("horizon-test-world-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
@@ -6546,7 +6700,8 @@ new file mode 100644
 +                })
 +            };
 +            let closer = {
-+                let (writer, done, closed) = (writer.clone(), done.clone(), closed_by_client.clone());
++                let (writer, done, closed) =
++                    (writer.clone(), done.clone(), closed_by_client.clone());
 +                let (in_world, sent) = (in_world.clone(), command_sent.clone());
 +                std::thread::spawn(move || {
 +                    let start = std::time::Instant::now();
@@ -6634,7 +6789,9 @@ new file mode 100644
 +        /// adapter's 1.21.1 runs (up of the report id), so a wrong run would
 +        /// pass for them.
 +        fn expect_stock_content(tally: &WorldTally) {
-+            let ids = horizon_protocol::adapter::ServerVersion::V1_21_1.ids().unwrap();
++            let ids = horizon_protocol::adapter::ServerVersion::V1_21_1
++                .ids()
++                .unwrap();
 +            let state = |raw: i32| ids.block_state.up(raw).unwrap();
 +            let (bedrock, dirt, grass, air) = (state(79), state(10), state(9), 0);
 +            let mut column = vec![bedrock, dirt, dirt, grass];
@@ -6650,7 +6807,10 @@ new file mode 100644
 +                tally.block_updates
 +            );
 +            assert!(
-+                tally.slots.iter().any(|&(c, _, item, count)| c == 0 && item == 405 && count == 3),
++                tally
++                    .slots
++                    .iter()
++                    .any(|&(c, _, item, count)| c == 0 && item == 405 && count == 3),
 +                "3 crafting tables in the player inventory: {:?}",
 +                tally.slots
 +            );
@@ -6726,18 +6886,33 @@ new file mode 100644
 +                Ok(Some(r)) => format!("ended text={:?} key={:?}", r.text, r.key),
 +                Err(r) => format!("failed text={:?} key={:?}", r.text, r.key),
 +            };
-+            println!("HORIZON_WORLD result={shown} elapsed_ms={}", elapsed.as_millis());
-+            println!("HORIZON_WORLD joined={} login_player={:?} first_chunk={:?}", tally.joined, tally.login_player, tally.first_chunk);
++            println!(
++                "HORIZON_WORLD result={shown} elapsed_ms={}",
++                elapsed.as_millis()
++            );
++            println!(
++                "HORIZON_WORLD joined={} login_player={:?} first_chunk={:?}",
++                tally.joined, tally.login_player, tally.first_chunk
++            );
 +            println!("HORIZON_WORLD counts={:?}", tally.counts);
-+            println!("HORIZON_WORLD entities={:?} bundles={}", tally.entities, tally.bundles);
-+            println!("HORIZON_WORLD chunk_0_0_section_0_column={:?}", tally.chunk_column);
++            println!(
++                "HORIZON_WORLD entities={:?} bundles={}",
++                tally.entities, tally.bundles
++            );
++            println!(
++                "HORIZON_WORLD chunk_0_0_section_0_column={:?}",
++                tally.chunk_column
++            );
 +            println!("HORIZON_WORLD block_updates={:?}", tally.block_updates);
 +            println!("HORIZON_WORLD slots={:?}", tally.slots);
 +            println!("HORIZON_WORLD attributes={:?}", tally.attributes);
 +            println!("HORIZON_WORLD containers={:?}", tally.containers);
 +            println!("HORIZON_WORLD unknown_ids={:?}", tally.unknown_ids);
 +            for (nodes, root, showfile) in &tally.commands {
-+                println!("HORIZON_WORLD commands nodes={nodes} root_children={} showfile_children={showfile:?}", root.len());
++                println!(
++                    "HORIZON_WORLD commands nodes={nodes} root_children={} showfile_children={showfile:?}",
++                    root.len()
++                );
 +                println!("HORIZON_WORLD commands root={root:?}");
 +            }
 +            println!("HORIZON_WORLD command_sent={command_sent:?}");
@@ -6748,7 +6923,10 @@ new file mode 100644
 +                println!("HORIZON_WORLD decode_error={error}");
 +            }
 +            assert!(tally.joined, "Joined published");
-+            assert!(matches!(result, Ok(None)), "still connected at the deadline: {shown}");
++            assert!(
++                matches!(result, Ok(None)),
++                "still connected at the deadline: {shown}"
++            );
 +            assert!(tally.first_chunk.is_some(), "first chunk decoded");
 +            assert!(!tally.commands.is_empty(), "command tree decoded");
 +            assert!(tally.decode_errors.is_empty(), "no decode errors");
@@ -6757,7 +6935,9 @@ new file mode 100644
 +            }
 +            if command.as_deref() == Some("list") {
 +                assert!(
-+                    command_sent.as_deref().is_some_and(|s| s.ends_with("Ok(())")),
++                    command_sent
++                        .as_deref()
++                        .is_some_and(|s| s.ends_with("Ok(())")),
 +                    "command sent: {command_sent:?}"
 +                );
 +                assert!(
