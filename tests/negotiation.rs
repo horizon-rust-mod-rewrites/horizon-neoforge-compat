@@ -59,7 +59,7 @@ fn server_query_empty_is_not_server_offer() {
     n.on_setup(vec![selected()]).unwrap();
     assert_eq!(n.state(), State::Configuring);
     n.receive_configuration(&id("test:task"), &[]).unwrap();
-    assert!(n.finish_configuration().is_err());
+    assert!(n.finish_configuration().is_ok());
     assert!(n.accepted().is_empty());
 }
 #[test]

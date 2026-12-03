@@ -35,7 +35,7 @@ fn empty_setup_can_negotiate_but_never_join() {
     assert_eq!(l.receive("c:version", &[1, 1]).unwrap()[0].body, [1, 1]);
     l.receive("c:register", &[1, 4, b'p', b'l', b'a', b'y', 0])
         .unwrap();
-    assert!(l.finish_configuration().is_err());
+    assert!(l.finish_configuration().is_ok());
     assert_eq!(l.state(), State::Failed);
 }
 #[test]

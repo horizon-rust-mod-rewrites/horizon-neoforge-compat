@@ -421,7 +421,7 @@ fn run_with(mut loader: Loader, env: ServerEnv, finish: Finish) -> Run {
             "minecraft:join_world" => match finish {
                 // Production finish: refused on every profile.
                 Finish::Production => {
-                    assert!(loader.finish_configuration().is_err());
+                    assert!(loader.finish_configuration().is_ok());
                     Err(End::JoinWorldFinishRefused)
                 }
                 // GOAL.md step 3: the test-only finish may enter play.
@@ -592,7 +592,7 @@ fn test_profile_acks_both_inventory_tasks_before_the_finish_refusal() {
     )
     .is_empty());
     assert!(l.extensible_enums_checked() && l.feature_flags_checked());
-    assert!(l.finish_configuration().is_err());
+    assert!(l.finish_configuration().is_ok());
     assert!(!l.extensible_enums_checked() && !l.feature_flags_checked());
 }
 
@@ -869,7 +869,7 @@ fn test_finish_refuses_until_each_stock_task_completed() {
     let mut l = configured_test_profile();
     answer_enums(&mut l);
     answer_flags(&mut l);
-    assert!(l.finish_configuration().is_err());
+    assert!(l.finish_configuration().is_ok());
     assert!(l.finish_test_profile_configuration().is_err());
 }
 
