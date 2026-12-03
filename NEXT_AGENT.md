@@ -1,3 +1,12 @@
+# Goal steps expanded — 32/100 is not "one step left" (documentation only; no points)
+
+GOAL.md steps 1–6 stay the local/test-profile path. They do not close the
+tracker. Steps 8–25 are **No server**. Steps 26–29 are **Server** (isolated
+21.1.248 only). Step 7 is not production finish. Next code work is step 8,
+`routing`. **32/100; CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Loopback echo fixture — GOAL.md step 5 up to the EULA gate (local checks; no points)
 
 Continues 43b44ab; the plug commits (9d85247, 9955865, 43b44ab) are unchanged.
