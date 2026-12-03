@@ -1,3 +1,13 @@
+# Goal steps expanded — 32/100 is not "one step left" (documentation only; no points)
+
+GOAL.md steps 1–6 stay the local/test-profile path. They do not close the
+tracker. Steps 8–30 are the remaining rows (routing through rewrite
+readiness). Step 7 is explicit: the negotiation finish edit at f17f357 is
+not production finish. Next code work is step 8, `routing`, not another
+finish-latch edit. **32/100; CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Loopback echo fixture — GOAL.md step 5 up to the EULA gate (local checks; no points)
 
 Continues 43b44ab; the plug commits (9d85247, 9955865, 43b44ab) are unchanged.
