@@ -1,3 +1,13 @@
+# GOAL.md step 9: partial explicit play accounting (full validation pending)
+
+Play wire ingress is now observed before adapter filtering, with no second debit
+for bundle replay; engine replies use accounted, awaited writer batches. Added
+actual-loop pipe/TCP matrix coverage; see docs/owner-play-accounting.md. Both
+production finish refusals stay. **34/100; CANNOT JOIN.** Still implement play
+split both ways, generic prepared jobs and remaining outbound ownership. No server.
+
+--- Prior checkpoint follows ---
+
 # GOAL.md step 9 started: sticky host failures (full validation pending)
 
 The queued blocked-FIFO host-error issue is repaired. First terminal error or

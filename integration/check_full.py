@@ -240,7 +240,7 @@ def main():
     for package, test_filter, minimum_passed in [
         ('horizon-client-lib', 'neoforge_compat_bridge::tests::', 28),
         ('horizon-client-lib', 'early_configuration', 9),
-        ('horizon-client-lib', 'ordered_owner_tests', 54),
+        ('horizon-client-lib', 'ordered_owner_tests', 55),
         ('horizon-protocol', 'neoforge_configuration_framing_tests', 22),
         ('horizon-protocol', 'neoforge_command_tree_tests', 8),
         ('horizon-protocol', 'neoforge_attribute_tests', 4),
