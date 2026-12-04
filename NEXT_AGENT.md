@@ -1,3 +1,15 @@
+# GOAL.md step 9 started: sticky host failures (full validation pending)
+
+The queued blocked-FIFO host-error issue is repaired. First terminal error or
+abandonment is now independent of successful FIFO delivery. Local actual
+companion/endpoint tests: 32 passed; removing the failure latch is detected;
+41 Python integration tests passed. Added actual-owner TCP matrix regression,
+not executed by the isolated checker. See docs/owner-sticky-host-failure.md.
+Next: play split/accounting and generic prepared jobs under the same owner.
+Both production finish safeguards remain. **34/100; CANNOT JOIN.** No server.
+
+--- Prior checkpoint follows ---
+
 # GOAL.md step 8 validated; step 9 is next (34/100; CANNOT JOIN)
 
 Verified hosted run 47226488216 succeeded at exact source

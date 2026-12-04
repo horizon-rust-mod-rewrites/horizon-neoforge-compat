@@ -865,7 +865,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,681 @@
+@@ -0,0 +1,710 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -1043,6 +1043,9 @@ new file mode 100644
 +    /// Begun and not yet delivered, completed-but-undelivered included.
 +    outstanding: usize,
 +    done: BTreeMap<u64, Result<Vec<Reply>>>,
++    /// Terminal errors bypass the successful-reply FIFO. An unfinished earlier
++    /// job must never hide a known failure (or abandoned later ticket).
++    failure: Option<Failure>,
 +}
 +/// Exactly one completion for one unit of host work. Dropping it unsettled (a
 +/// lost or panicking main-thread task) reports `host_work_abandoned`, which
@@ -1060,6 +1063,7 @@ new file mode 100644
 +            next_delivery: 0,
 +            outstanding: 0,
 +            done: BTreeMap::new(),
++            failure: None,
 +        })))
 +    }
 +    fn lock(&self) -> MutexGuard<'_, HostState> {
@@ -1071,6 +1075,9 @@ new file mode 100644
 +        let mut state = self.lock();
 +        if !state.live {
 +            return Err(Failure("stale_host_epoch"));
++        }
++        if let Some(failure) = &state.failure {
++            return Err(failure.clone());
 +        }
 +        if state.outstanding >= MAX_HOST_WORK {
 +            return Err(Failure("host_work_limit"));
@@ -1090,12 +1097,21 @@ new file mode 100644
 +    /// Whether the next in-order completion can be delivered now.
 +    fn ready(&self) -> bool {
 +        let state = self.lock();
-+        state.done.contains_key(&state.next_delivery)
++        state.failure.is_some() || state.done.contains_key(&state.next_delivery)
++    }
++    fn check(&self) -> Result<()> {
++        match &self.lock().failure {
++            Some(failure) => Err(failure.clone()),
++            None => Ok(()),
++        }
 +    }
 +    /// Completed results deliverable now, in begin order. Stops at the first
 +    /// unfinished ticket so a later completion never overtakes an earlier one.
 +    fn take(&self) -> Vec<Result<Vec<Reply>>> {
 +        let mut state = self.lock();
++        if let Some(failure) = &state.failure {
++            return vec![Err(failure.clone())];
++        }
 +        let mut out = Vec::new();
 +        loop {
 +            let key = state.next_delivery;
@@ -1140,6 +1156,16 @@ new file mode 100644
 +    let mut state = shared.lock().unwrap_or_else(|poison| poison.into_inner());
 +    if !state.live {
 +        return Err(Failure("stale_host_epoch"));
++    }
++    if let Some(failure) = &state.failure {
++        return Err(failure.clone());
++    }
++    if let Err(failure) = &result {
++        state.failure = Some(failure.clone());
++        // No successful completion may escape after a known failure, even
++        // when it was already queued before the failure was reported.
++        state.done.clear();
++        return Ok(());
 +    }
 +    state.done.insert(id, result);
 +    Ok(())
@@ -1415,6 +1441,7 @@ new file mode 100644
 +        result
 +    }
 +    fn receive_inner(&mut self, channel: &str, body: &[u8]) -> Result<Vec<Reply>> {
++        self.host.check()?;
 +        if !valid_id(channel) || !self.profile.owns(channel) {
 +            return Err(Failure("unowned_configuration_payload"));
 +        }
@@ -1422,6 +1449,7 @@ new file mode 100644
 +            return Err(Failure("configuration_body_limit"));
 +        }
 +        let replies = self.bridge.receive(channel, body)?;
++        self.host.check()?;
 +        self.validate_batch(&replies)?;
 +        // Immediate replies never overtake host work begun before them (or
 +        // during this same receive): park them in the same ordered queue.
@@ -1515,6 +1543,7 @@ new file mode 100644
 +            return Err(Failure("failed_epoch"));
 +        }
 +        self.failed = true;
++        self.host.check()?;
 +        // Required host work is awaited during the epoch, never acknowledged by
 +        // finishing around it. Undelivered work (even completed) refuses here.
 +        if self.host.outstanding() > 0 {
@@ -1551,13 +1580,92 @@ diff --git a/crates/horizon-client/src/net/early_configuration_tests.rs b/crates
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration_tests.rs
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,374 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +use super::*;
 +use std::sync::{
 +    Mutex,
 +    atomic::{AtomicUsize, Ordering},
 +};
++
++#[test]
++fn later_host_failure_bypasses_blocked_fifo_without_emitting_success() {
++    for abandoned in [false, true] {
++        for boundary in ["poll", "receive", "finish"] {
++            let observed = Arc::new(Observed::default());
++            let profile = profile(&observed);
++            let mut endpoint = profile.begin().unwrap();
++            let host = endpoint.host.clone();
++            let blocked = host.begin().unwrap();
++            let success = host.begin().unwrap();
++            success
++                .complete(Ok(vec![Reply {
++                    channel: "c:version".into(),
++                    body: vec![1, 1],
++                }]))
++                .unwrap();
++            assert!(!endpoint.host_ready(), "success must stay behind FIFO head");
++            assert!(endpoint.take_host_completions().unwrap().is_empty());
++
++            let failed = host.begin().unwrap();
++            let expected = if abandoned {
++                drop(failed);
++                Failure("host_work_abandoned")
++            } else {
++                failed.complete(Err(Failure("host_apply_failed"))).unwrap();
++                Failure("host_apply_failed")
++            };
++            assert!(endpoint.host_ready(), "{abandoned}/{boundary}");
++            assert_eq!(host.begin().err(), Some(expected.clone()));
++            match boundary {
++                "poll" => assert_eq!(
++                    endpoint.take_host_completions().err(),
++                    Some(expected.clone())
++                ),
++                "receive" => assert_eq!(
++                    endpoint.receive("c:version", &[1, 1]).err(),
++                    Some(expected.clone())
++                ),
++                "finish" => assert_eq!(endpoint.finish(), Err(expected.clone())),
++                _ => unreachable!(),
++            }
++            assert!(observed.received.lock().unwrap().is_empty());
++            assert_eq!(observed.finishes.load(Ordering::Relaxed), 0);
++            // A late success cannot erase the first failure or release queued replies.
++            assert_eq!(blocked.complete(Ok(Vec::new())), Err(expected.clone()));
++            assert_eq!(host.check(), Err(expected));
++            assert_eq!(
++                endpoint.take_host_completions().err(),
++                Some(Failure("failed_epoch"))
++            );
++            drop(endpoint);
++            assert_eq!(host.begin().err(), Some(Failure("stale_host_epoch")));
++            assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
++        }
++    }
++}
++
++#[test]
++fn successful_host_completions_remain_in_begin_order() {
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let mut endpoint = profile.begin().unwrap();
++    let first = endpoint.host.begin().unwrap();
++    let second = endpoint.host.begin().unwrap();
++    let batch = |byte| {
++        vec![Reply {
++            channel: "c:version".into(),
++            body: vec![byte],
++        }]
++    };
++    second.complete(Ok(batch(2))).unwrap();
++    assert!(endpoint.take_host_completions().unwrap().is_empty());
++    first.complete(Ok(batch(1))).unwrap();
++    let batches = endpoint.take_host_completions().unwrap();
++    assert_eq!(batches.len(), 2);
++    assert_eq!(batches[0][0].body, [1]);
++    assert_eq!(batches[1][0].body, [2]);
++}
 +
 +#[derive(Default)]
 +struct Observed {
@@ -2779,7 +2887,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,4171 @@
+@@ -0,0 +1,4221 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -5759,6 +5867,56 @@ new file mode 100644
 +            error.contains("configuration/host") && error.contains(expected),
 +            "{case}: {error}"
 +        );
++    }
++}
++
++#[test]
++fn owner_later_host_error_bypasses_blocked_head_over_tcp() {
++    for wire in TCP_MATRIX {
++        for abandoned in [false, true] {
++            let held: Arc<Mutex<Vec<early_configuration::HostTicket>>> = Arc::default();
++            let pending = held.clone();
++            let script: HostScript = Arc::new(move |_, _, host| {
++                pending.lock().unwrap().push(host.begin()?);
++                let later = host.begin()?;
++                std::thread::spawn(move || {
++                    std::thread::sleep(Duration::from_millis(150));
++                    if abandoned {
++                        drop(later);
++                    } else {
++                        later.complete(Err(Failure("later_host_failed"))).unwrap();
++                    }
++                });
++                // This immediate success must remain behind both tickets and
++                // must never escape after the later failure is already known.
++                Ok(vec![host_reply("c:version", &[1, 1])])
++            });
++            let started = std::time::Instant::now();
++            let (error, (), observed) =
++                run_scripted_case_over(wire, script, None, None, Duration::from_secs(5), |peer| {
++                    peer.send(&wire_payload("c:version", vec![1, 1])).unwrap();
++                    assert!(peer.recv().is_err(), "no success behind a failed ticket");
++                });
++            let expected = if abandoned {
++                "host_work_abandoned"
++            } else {
++                "later_host_failed"
++            };
++            assert!(
++                error.contains("configuration/host") && error.contains(expected),
++                "{error}"
++            );
++            assert!(
++                started.elapsed() < Duration::from_secs(3),
++                "not the epoch timeout"
++            );
++            assert_eq!(observed.received.lock().unwrap().len(), 1);
++            let first = held.lock().unwrap().pop().unwrap();
++            assert_eq!(
++                first.complete(Ok(Vec::new())),
++                Err(Failure("stale_host_epoch"))
++            );
++        }
 +    }
 +}
 +
