@@ -86,6 +86,7 @@ Horizon without an explicit profile retain ordinary behavior.
 
 No server was started. Production Loader finish remains terminal; the protected
 selector finish edit and the engine production latch are unchanged.
-Full-engine validation must be read from the exact checkpoint, not inferred
-from this inventory. Tracker stays **32/100; CANNOT JOIN** until the existing
-evidence rule is satisfied.
+Full-engine validation passed on exact source 60749037af53009c8fe5b6b1e8f3f40408860800,
+hosted run 47226488216. See `validation-routing-hosted.md` for inspected evidence
+and its limits. The existing routing evidence rule is satisfied: **34/100;
+CANNOT JOIN**. No refused payload semantics or owner completion is implied.

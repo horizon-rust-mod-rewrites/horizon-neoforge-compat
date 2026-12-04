@@ -1,3 +1,15 @@
+# GOAL.md step 8 validated; step 9 is next (34/100; CANNOT JOIN)
+
+Verified hosted run 47226488216 succeeded at exact source
+60749037af53009c8fe5b6b1e8f3f40408860800, including both jobs and the full
+engine/companion/TCP step. See docs/validation-routing-hosted.md and the honestly
+labelled bounded job-log tail. The existing routing acceptance rule is met;
+the routing row earns 2 points. Production finish safeguards are unchanged.
+No Minecraft server was started. Continue GOAL.md step 9, including the queued
+sticky host-error issue below, then play split/accounting/prepared work.
+
+--- Prior checkpoint follows ---
+
 # GOAL.md step 8 — complete inventory and fail-closed play routing (full validation pending)
 
 Continues prerequisite repair 5afd729 on the same draft PR #1.
