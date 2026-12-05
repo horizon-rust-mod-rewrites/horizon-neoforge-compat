@@ -287,12 +287,21 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 @@ -1375,12 +1516,25 @@
      let mut batch: Option<Vec<Event>> = None;
      let mut batch_left = 0usize;
++    let mut play_reassembler = explicit
++        .filter(|e| e.split_grant().inbound())
++        .and_then(|e| e.profile.split_handler())
++        .map(|handler| handler.new_reassembly());
      loop {
 +        if let Some(explicit) = explicit {
 +            explicit
 +                .ledger
 +                .poll()
 +                .map_err(|error| Reason::plain(format!("play/policy: {error}")))?;
++            if let Some(reassembler) = play_reassembler.as_mut() {
++                reassembler
++                    .poll_idle(Instant::now())
++                    .map_err(|error| Reason::plain(format!("play/split: {error}")))?;
++            }
 +        }
          let (id, payload, packet) = if let Some(packet) = pending.pop_front() {
              packet
@@ -396,6 +405,37 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // connection. A closed bundle's events are still staged on
                  // `batch` until its final packet is handled, so publish them
 @@ -1573,6 +1754,70 @@
++            play::Clientbound::CustomPayload(p)
++                if p.channel == early_configuration::SPLIT_CHANNEL && explicit.is_some() =>
++            {
++                let explicit = explicit.expect("guarded explicit play");
++                let Some(reassembler) = play_reassembler.as_mut() else {
++                    let code = if !explicit.split_grant().inbound() {
++                        "split_not_negotiated"
++                    } else {
++                        "split_handler_not_installed"
++                    };
++                    return Err(Reason::plain(format!("play/split: {code}")));
++                };
++                if let Some(original) = reassembler
++                    .feed(&p.data, Instant::now())
++                    .map_err(|error| Reason::plain(format!("play/split: {error}")))?
++                {
++                    let (orig_id, orig_at) = packet_id(&original)
++                        .map_err(|error| Reason::plain(format!("play/split: {error}")))?;
++                    let orig_payload = original[orig_at..].to_vec();
++                    let orig_packet = play::Clientbound::decode(orig_id, &orig_payload)
++                        .map_err(|error| Reason::plain(format!("play/split: {error}")))?;
++                    if matches!(
++                        &orig_packet,
++                        play::Clientbound::CustomPayload(inner)
++                            if inner.channel == early_configuration::SPLIT_CHANNEL
++                    ) {
++                        return Err(Reason::plain("play/split: nested split packet"));
++                    }
++                    pending.push_front((orig_id, orig_payload, orig_packet));
++                }
++            }
              // A far tile, straight to the sampler waiting for it.
              play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
                  far.deliver(p.data);
@@ -2809,13 +2849,21 @@ new file mode 100644
 +pub(crate) struct ExplicitConnection<'a> {
 +    pub(crate) profile: &'a Profile,
 +    pub(crate) ledger: ConnectionLedger,
++    split_grant: Cell<SplitGrant>,
 +}
 +impl<'a> ExplicitConnection<'a> {
 +    pub(crate) fn new(profile: &'a Profile) -> Self {
 +        Self {
 +            profile,
 +            ledger: ConnectionLedger::new(profile.connection),
++            split_grant: Cell::new(SplitGrant::None),
 +        }
++    }
++    pub(crate) fn split_grant(&self) -> SplitGrant {
++        self.split_grant.get()
++    }
++    pub(crate) fn set_split_grant(&self, grant: SplitGrant) {
++        self.split_grant.set(grant);
 +    }
 +}
 +
