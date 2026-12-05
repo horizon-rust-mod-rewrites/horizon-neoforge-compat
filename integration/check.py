@@ -138,8 +138,12 @@ def main():
                 self.assertEqual(positions, sorted(positions))
                 # Both-or-neither debit of epoch window and connection ledger.
                 charge = owner_src[owner_src.index('pub(crate) fn charge(&self, packets: usize, bytes: usize)'):]
-                self.assertLess(charge.index('ledger.next(packets, bytes)'), charge.index('self.used.set(next)'))
-                self.assertLess(charge.index('self.used.set(next)'), charge.index('ledger.used.set(totals)'))
+                debit = charge.index('ledger.debit(packets, bytes)')
+                local_commit = charge.index('self.used.set(next)')
+                self.assertLess(debit, local_commit)
+                self.assertLess(charge.index('return Err(error);', debit), local_commit)
+                ledger_debit = owner_src[owner_src.index('fn debit(&self, packets: usize, bytes: usize)'):]
+                self.assertLess(ledger_debit.index('Self::next('), ledger_debit.index('state.used = next;'))
             def test_play_split_both_ways_and_generic_prepared_jobs(self):
                 # This row must enter the configured play route on the full TCP
                 # transform matrix and cover Horizon's prepared-packet queue too.

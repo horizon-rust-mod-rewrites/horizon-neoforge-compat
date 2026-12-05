@@ -163,7 +163,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  reached.store(Reached::LoggedIn as u8, Ordering::Release);
                  c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
                      .map_err(e)?;
-@@ -1241,19 +1330,29 @@
+@@ -1241,21 +1330,29 @@
      status(send, &tr(lang, "connect.joining"));
      // ClientHandshakePacketListenerImpl.handleLoginFinished: the brand, then
      // the client information.
@@ -190,6 +190,8 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      c.send(&cfg::Serverbound::ClientInformation(info).encode())
          .map_err(e)?;
      let (mut reader, writer) = c.split();
+-    *shared_writer.lock().unwrap() =
+-        Some(QueuedWriter::new(writer).map_err(|error| Reason::plain(error.to_string()))?);
 +    let queued = QueuedWriter::new(writer)
 +        .map_err(|error| Reason::plain(error.to_string()))?;
 +    let queued = if let Some(explicit) = explicit.as_ref() {
@@ -8077,9 +8079,8 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 --- a/crates/horizon-client/src/net/queued_writer.rs
 +++ b/crates/horizon-client/src/net/queued_writer.rs
 @@ -3,1 +3,2 @@
--use horizon_mod_runtime::byte_channel::{self, Permit, ReserveError, Sender, TrySendError};
 +use crate::net::ordered_owner::ConnectionLedger;
-+use horizon_mod_runtime::byte_channel::{self, Permit, ReserveError, Sender, TrySendError};
+ use horizon_mod_runtime::byte_channel::{self, Permit, ReserveError, Sender, TrySendError};
 @@ -5,7 +6,7 @@
  use horizon_protocol::{
      Error, Result,
@@ -8323,9 +8324,11 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
              closer,
              alive,
              version,
-@@ -219,1 +378,1 @@
+@@ -218,3 +377,3 @@
+             secure_chat,
 -            phase: Mutex::new((0, Phase::Configuration)),
 +            phase: Mutex::new((0, initial_phase)),
+         })))
 @@ -222,6 +381,11 @@
      /// Stop acceptance, cancel unpublished reservations and drain published writes.
      pub(crate) fn drain_and_take(&self) -> Result<ConnWriter> {
@@ -8338,7 +8341,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          self.retired.store(true, Ordering::Release);
          sender.take();
          drop(sender);
-@@ -265,20 +429,231 @@
+@@ -265,21 +429,232 @@
      pub(crate) fn send(&self, body: &[u8]) -> Result<()> {
          if !self.alive.load(Ordering::Acquire) {
              return Err(Error::new("client writer disconnected"));
@@ -8577,6 +8580,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
 +        }
 +    }
+     pub(crate) fn disconnect(&self, body: Vec<u8>) {
 @@ -322,13 +697,28 @@
      fn prepare_contents(
          &self,
