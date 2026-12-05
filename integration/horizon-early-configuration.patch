@@ -4629,7 +4629,7 @@ new file mode 100644
 +    }
 +}
 +
-+/// No compiler-only faР“В§ade: these exercise the actual bounded worker/transport.
++/// No compiler-only faР вЂњР’В§ade: these exercise the actual bounded worker/transport.
 +fn unadapted_local_writer() -> (QueuedWriter, Connection) {
 +    let (client, peer) = horizon_protocol::connection::Pipe::pair();
 +    let (_, writer) = Connection::local(client).split();
@@ -9377,7 +9377,7 @@ new file mode 100644
 +        w.data
 +    }
 +
-+    /// A stock-shaped 1.21.1 tree: `/execute run РІР‚В¦` (redirect to the root),
++    /// A stock-shaped 1.21.1 tree: `/execute run Р Р†Р вЂљР’В¦` (redirect to the root),
 +    /// `/list`, `/give <targets:string> <count:integer>` and NeoForge's
 +    /// `/config showfile <mod:modid> <type:enum>` with an executable leaf.
 +    fn stock_tree() -> Vec<u8> {
@@ -10429,8 +10429,8 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        let order = session.ordered();
 +        let is_ack = packet_id(body).ok().is_some_and(|(id, at)| {
 +            matches!(
-+                crate::horizon_protocol::packets::play::Serverbound::decode(id, &body[at..]),
-+                Ok(crate::horizon_protocol::packets::play::Serverbound::ConfigurationAcknowledged(_))
++                crate::packets::play::Serverbound::decode(id, &body[at..]),
++                Ok(crate::packets::play::Serverbound::ConfigurationAcknowledged(_))
 +            )
 +        });
 +        let phase_current = if fence.is_configuration_ack_transition() {
@@ -10525,8 +10525,8 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        for body in bodies {
 +            let (id, at) = packet_id(body)?;
 +            if matches!(
-+                crate::horizon_protocol::packets::play::Serverbound::decode(id, &body[at..])?,
-+                crate::horizon_protocol::packets::play::Serverbound::ConfigurationAcknowledged(_)
++                crate::packets::play::Serverbound::decode(id, &body[at..])?,
++                crate::packets::play::Serverbound::ConfigurationAcknowledged(_)
 +            ) {
 +                return Err(Error::new("play batch cannot change phase"));
 +            }
