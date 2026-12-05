@@ -140,6 +140,25 @@ def main():
                 charge = owner_src[owner_src.index('pub(crate) fn charge(&self, packets: usize, bytes: usize)'):]
                 self.assertLess(charge.index('ledger.next(packets, bytes)'), charge.index('self.used.set(next)'))
                 self.assertLess(charge.index('self.used.set(next)'), charge.index('ledger.used.set(totals)'))
+            def test_play_split_both_ways_and_generic_prepared_jobs(self):
+                # This row must enter the configured play route on the full TCP
+                # transform matrix and cover Horizon's prepared-packet queue too.
+                for name in (
+                    'owner_reassembles_negotiated_clientbound_play_split_once',
+                    'owner_splits_negotiated_serverbound_play_reply_as_one_batch',
+                    'owner_play_split_both_directions_cross_tcp_compression_encryption_matrix',
+                    'owner_generic_play_jobs_are_phase_fenced_and_accounted_on_tcp_matrix',
+                ):
+                    self.assertIn(f'fn {name}()', owner_tests)
+                self.assertIn('fn play_splitter(&self)', early)
+                self.assertIn('prepare_play_outbound', owner_src)
+                self.assertIn('verify_fragments(&original, &fragments)', owner_src)
+                self.assertIn('send_play_epoch_batch', net)
+                self.assertIn('pub(crate) fn prepare_packet(', writer_src)
+                self.assertIn('configuration_order.capture_play()', writer_src)
+                self.assertIn('preframed contents bypass ordered adapter routing', writer_src)
+                self.assertIn('ledger.charge_play(1, bytes)', writer_src)
+                self.assertIn('for wire in TCP_MATRIX', owner_tests)
             def test_host_completion_is_epoch_owned_and_awaited(self):
                 # Asynchronous host work is begun through the epoch's own sink,
                 # drained (fenced and charged) every loop iteration without further

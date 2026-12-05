@@ -321,6 +321,7 @@ fn test_play_profile(play: bool) -> Profile {
         vec![],
         Arc::new(super::TestPlayFactory {
             pack_sha256: [7; 32],
+            split_direction: None,
         }),
     )
     .unwrap();
@@ -453,6 +454,7 @@ fn production_factory_never_finishes_even_with_the_engine_opt_in() {
 fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
     let factory = super::TestPlayFactory {
         pack_sha256: [7; 32],
+        split_direction: None,
     };
     assert_eq!(
         factory.create([8; 32]).err(),
@@ -460,6 +462,7 @@ fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
     );
     let zero = super::TestPlayFactory {
         pack_sha256: [0; 32],
+        split_direction: None,
     };
     assert_eq!(
         zero.create([0; 32]).err(),

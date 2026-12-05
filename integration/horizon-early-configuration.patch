@@ -26,7 +26,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +/// never reused within a process, so stale callbacks and timers are refused.
 +static NEXT_OWNER_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
  use std::path::PathBuf;
-
+ 
  impl Session {
 @@ -318,6 +329,30 @@
      ) -> Self {
@@ -163,7 +163,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  reached.store(Reached::LoggedIn as u8, Ordering::Release);
                  c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
                      .map_err(e)?;
-@@ -1241,21 +1330,23 @@
+@@ -1241,19 +1330,29 @@
      status(send, &tr(lang, "connect.joining"));
      // ClientHandshakePacketListenerImpl.handleLoginFinished: the brand, then
      // the client information.
@@ -190,14 +190,20 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      c.send(&cfg::Serverbound::ClientInformation(info).encode())
          .map_err(e)?;
      let (mut reader, writer) = c.split();
-     *shared_writer.lock().unwrap() =
-         Some(QueuedWriter::new(writer).map_err(|error| Reason::plain(error.to_string()))?);
++    let queued = QueuedWriter::new(writer)
++        .map_err(|error| Reason::plain(error.to_string()))?;
++    let queued = if let Some(explicit) = explicit.as_ref() {
++        queued.with_play_ledger(explicit.ledger.clone())
++    } else {
++        queued
++    };
++    *shared_writer.lock().unwrap() = Some(queued);
 -    let registries = configure(
 +    let registries = configure_with_profile(
          &mut reader,
          shared_writer,
          configuring,
-@@ -1265,6 +1356,7 @@
+@@ -1265,6 +1364,7 @@
          resources,
          payloads,
          true,
@@ -205,7 +211,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      )?;
      deliver(
          send,
-@@ -1275,7 +1367,9 @@
+@@ -1275,7 +1375,9 @@
              name: profile.name,
          },
      )?;
@@ -216,24 +222,24 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
          &mut reader,
          shared_writer,
          configuring,
-@@ -1286,6 +1380,7 @@
+@@ -1286,6 +1388,7 @@
          resources,
          recorder,
          payloads,
 +        explicit.as_ref(),
      )
  }
-
-@@ -1351,6 +1446,8 @@
+ 
+@@ -1351,6 +1454,8 @@
          .map_err(bundle_refusal)
  }
-
+ 
 +/// The ordinary vanilla/Horizon play loop: no explicit NeoForge profile.
 +#[cfg(test)]
  fn receive_play(
      reader: &mut ConnReader,
      shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1363,6 +1460,50 @@
+@@ -1363,6 +1468,50 @@
      recorder: &RecorderSlot,
      payloads: &Arc<crate::raw_payloads::Transport>,
  ) -> Result<Reason, Reason> {
@@ -284,7 +290,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      // PacketBundlePacker.decode / BundlerInfo.startPacketBundling: a delimiter
      // opens a bundle, and the closing one hands every packet between them on
      // together. Vanilla holds at most 4096 sub-packets. While a bundle is open
-@@ -1375,12 +1516,25 @@
+@@ -1375,12 +1524,45 @@
      let mut batch: Option<Vec<Event>> = None;
      let mut batch_left = 0usize;
 +    let mut play_reassembler = explicit
@@ -318,21 +324,51 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                }
 +                None => reader.recv(),
 +            };
-+            let (id, payload) = received.map_err(|e| Reason::plain(connection_lost(e, lang)))?;
++            let (id, payload) = match received {
++                Ok(packet) => packet,
++                Err(error) if explicit.is_some() && error.is_timed_out() => {
++                    if let Some(reassembler) = play_reassembler.as_mut() {
++                        reassembler
++                            .poll_idle(Instant::now())
++                            .map_err(|error| Reason::plain(format!("play/split: {error}")))?;
++                    }
++                    continue;
++                }
++                Err(error) => return Err(Reason::plain(connection_lost(error, lang))),
++            };
              if id == EXPORT_FENCE && reader.is_memory() && payload.len() == size_of::<u64>() {
                  deliver(
                      send,
-@@ -1448,13 +1602,20 @@
+@@ -1448,13 +1630,39 @@
          {
              rec.received(&packet, id, &payload);
          }
 -        let reply = |p: play::Serverbound| {
 +        let reply = |p: play::Serverbound| -> Result<(), Reason> {
 +            if let Some(explicit) = explicit {
++                let writer = shared_writer
++                    .lock()
++                    .unwrap()
++                    .as_ref()
++                    .cloned()
++                    .ok_or_else(|| Reason::plain("Disconnected"))?;
++                let fence = writer
++                    .capture_play_fence()
++                    .map_err(|error| Reason::plain(format!("play/order: {error}")))?;
++                if let play::Serverbound::CustomPayload(p) = &p {
++                    let replies = explicit
++                        .prepare_play_outbound(vec![early_configuration::Reply {
++                            channel: p.channel.clone(),
++                            body: p.data.clone(),
++                        }])
++                        .map_err(|error| Reason::plain(format!("play/split: {error}")))?;
++                    let bodies = encode_play_replies(replies)?;
++                    return emit_play_bodies(&writer, lang, bodies, &explicit.ledger, fence);
++                }
 +                let body = p
 +                    .try_encode()
 +                    .map_err(|error| Reason::plain(format!("play/encode: {error}")))?;
-+                return emit_play_bodies(shared_writer, lang, vec![body], &explicit.ledger);
++                return emit_play_bodies(&writer, lang, vec![body], &explicit.ledger, fence);
 +            }
              if let Some(w) = shared_writer.lock().unwrap().as_mut() {
                  let _ = w.send(&p.encode());
@@ -345,7 +381,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              play::Clientbound::ResourcePackPush(p) => {
                  let _ = emit(send, &mut batch, Event::PackPush(p));
              }
-@@ -1462,6 +1623,13 @@
+@@ -1462,6 +1670,13 @@
                  let _ = emit(send, &mut batch, Event::PackPop(p.id));
              }
              play::Clientbound::StartConfiguration(_) => {
@@ -359,7 +395,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  payloads.begin_configuration();
                  {
                      // The game encodes its answers by `configuring`, read under this
-@@ -1485,7 +1653,11 @@
+@@ -1485,7 +1700,11 @@
                  // too. The game still gets the notice, in order.
                  send.send_over_budget(Event::Reconfiguring)
                      .map_err(|refused| refusal(refused, lang))?;
@@ -372,7 +408,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                      reader,
                      shared_writer,
                      configuring,
-@@ -1495,6 +1667,7 @@
+@@ -1495,6 +1714,7 @@
                      resources,
                      payloads,
                      false,
@@ -380,7 +416,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  )?;
                  deliver(send, lang, Event::Reconfigured(Arc::new(registries)))?;
              }
-@@ -1505,7 +1678,7 @@
+@@ -1505,7 +1725,7 @@
                  reply(play::Serverbound::CookieResponse(cfg::CookieResponse {
                      key: q.key,
                      payload,
@@ -389,7 +425,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              }
              play::Clientbound::StoreCookie(p) => {
                  cookies.lock().unwrap().insert(p.key, p.payload);
-@@ -1516,6 +1689,14 @@
+@@ -1516,6 +1736,14 @@
              // ClientCommonPacketListenerImpl.handleTransfer: the connection
              // ends and the game connects to the other address.
              play::Clientbound::Transfer(p) => {
@@ -404,7 +440,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // The transfer is the last event the game sees on this
                  // connection. A closed bundle's events are still staged on
                  // `batch` until its final packet is handled, so publish them
-@@ -1573,6 +1754,70 @@
+@@ -1573,6 +1801,104 @@
 +            play::Clientbound::CustomPayload(p)
 +                if p.channel == early_configuration::SPLIT_CHANNEL && explicit.is_some() =>
 +            {
@@ -450,8 +486,19 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                    .and_then(|e| e.profile.plug_route())
 +                    .is_some_and(|route| route.owns(&p.channel)) =>
 +            {
++                let explicit = explicit.expect("guarded plug profile");
++                let writer = shared_writer
++                    .lock()
++                    .unwrap()
++                    .as_ref()
++                    .cloned()
++                    .ok_or_else(|| Reason::plain("Disconnected"))?;
++                let fence = writer
++                    .capture_play_fence()
++                    .map_err(|error| Reason::plain(format!("play/order: {error}")))?;
 +                let route = explicit
-+                    .and_then(|e| e.profile.plug_route())
++                    .profile
++                    .plug_route()
 +                    .expect("guarded plug route");
 +                let replies = match route.deliver(&p.channel, &p.data) {
 +                    Ok(replies) => replies,
@@ -464,25 +511,17 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                        return Err(Reason::plain(format!("play/plug: {}", failure.0)));
 +                    }
 +                };
-+                let mut bodies = Vec::new();
-+                bodies
-+                    .try_reserve_exact(replies.len())
-+                    .map_err(|_| Reason::plain("play/plug: batch allocation failed"))?;
-+                for reply in replies {
-+                    let body = play::Serverbound::CustomPayload(cfg::CustomPayload {
-+                        channel: reply.channel,
-+                        data: reply.body,
-+                    })
-+                    .try_encode()
++                let replies = explicit
++                    .prepare_play_outbound(replies)
 +                    .map_err(|error| Reason::plain(format!("play/plug: {error}")))?;
-+                    bodies.push(body);
-+                }
++                let bodies = encode_play_replies(replies)?;
 +                if !bodies.is_empty() {
 +                    emit_play_bodies(
-+                        shared_writer,
++                        &writer,
 +                        lang,
 +                        bodies,
-+                        &explicit.expect("guarded plug profile").ledger,
++                        &explicit.ledger,
++                        fence,
 +                    )?;
 +                }
 +            }
@@ -506,7 +545,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              }
              play::Clientbound::CustomPayload(payload) => {
                  let endpoint = crate::raw_payloads::Endpoint::client(
-@@ -1639,6 +1884,148 @@
+@@ -1639,6 +1965,165 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -539,11 +578,31 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +/// Explicit play replies are one whole, accounted writer job, awaited before
 +/// the next ingress dispatch. Never hold the shared-writer lock while waiting.
 +/// This does not authorize split or claim generic game-thread sends are covered.
++fn encode_play_replies(
++    replies: Vec<early_configuration::Reply>,
++) -> Result<Vec<Vec<u8>>, Reason> {
++    let mut bodies = Vec::new();
++    bodies
++        .try_reserve_exact(replies.len())
++        .map_err(|_| Reason::plain("play/batch: allocation failed"))?;
++    for reply in replies {
++        bodies.push(
++            play::Serverbound::CustomPayload(cfg::CustomPayload {
++                channel: reply.channel,
++                data: reply.body,
++            })
++            .try_encode()
++            .map_err(|error| Reason::plain(format!("play/encode: {error}")))?,
++        );
++    }
++    Ok(bodies)
++}
 +fn emit_play_bodies(
-+    writer: &Arc<Mutex<Option<QueuedWriter>>>,
++    writer: &QueuedWriter,
 +    lang: &Language,
 +    bodies: Vec<Vec<u8>>,
 +    ledger: &ordered_owner::ConnectionLedger,
++    fence: horizon_protocol::connection::PlayFence,
 +) -> Result<(), Reason> {
 +    let bytes = bodies
 +        .iter()
@@ -552,14 +611,11 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +    ledger
 +        .charge_play(bodies.len(), bytes)
 +        .map_err(|error| Reason::plain(format!("play/policy: {error}")))?;
-+    let writer = writer
-+        .lock()
-+        .unwrap()
-+        .as_ref()
-+        .cloned()
-+        .ok_or_else(|| Reason::plain("Disconnected"))?;
++    let prepared = writer
++        .prepare_play_batch(bodies, fence)
++        .map_err(|error| Reason::plain(format!("play/admission: {error}")))?;
 +    writer
-+        .send_batch(bodies)
++        .send_prepared_batch(prepared)
 +        .and_then(|receipt| receipt.wait(EARLY_WRITE_TIMEOUT))
 +        .map_err(|error| Reason::plain(format!("play/write: {}", connection_lost(error, lang))))?;
 +    ledger
@@ -655,9 +711,9 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1737,7 +2124,9 @@
+@@ -1737,7 +2222,9 @@
  }
-
+ 
  /// The configuration phase: registries, tags and known packs until the
 -/// server finishes it (ClientConfigurationPacketListenerImpl).
 +/// server finishes it (ClientConfigurationPacketListenerImpl). The profile-less
@@ -666,7 +722,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +2139,148 @@
+@@ -1750,18 +2237,153 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -698,6 +754,11 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +    explicit: Option<&ordered_owner::ExplicitConnection<'_>>,
 +) -> Result<Dynamic, Reason> {
 +    let early_profile = explicit.map(|explicit| explicit.profile);
++    if let Some(explicit) = explicit {
++        // A reconfiguration gets a new setup selection. Revoke the previous
++        // epoch's split authority before any work in its successor begins.
++        explicit.set_split_grant(early_configuration::SplitGrant::None);
++    }
 +    // Construct the guard BEFORE checking writer availability: a concurrently
 +    // removed writer must not strand the still-owned reader/socket or its buffer.
 +    // A re-entered epoch gets a fresh epoch window but charges the SAME
@@ -819,7 +880,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2312,141 @@
+@@ -1793,19 +2415,141 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -968,7 +1029,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2586,14 @@
+@@ -1945,6 +2689,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -983,7 +1044,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2602,19 @@
+@@ -1953,6 +2705,22 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -994,6 +1055,9 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                    if let Err(error) = owner.finish() {
 +                        return Err(Reason::plain(format!("configuration/finish: {error}")));
 +                    }
++                    if let Some(explicit) = explicit {
++                        explicit.set_split_grant(owner.split_grant());
++                    }
 +                    // Only a unit-test build with a test-only-play profile gets
 +                    // here (GOAL.md step 3): it continues into the vanilla finish
 +                    // and the actual play route below.
@@ -1003,7 +1067,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1994,7 +2656,23 @@
+@@ -1994,7 +2762,23 @@
                          Ok(())
                      })
                      .map_err(Reason::plain)?;
@@ -1031,7 +1095,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,712 @@
+@@ -0,0 +1,717 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -1159,6 +1223,11 @@ new file mode 100644
 +    /// The installed serverbound splitter, if the host supports emitting split
 +    /// originals. Default none: inbound-only handlers never split replies.
 +    fn splitter(&self) -> Option<Box<dyn Splitting>> {
++        None
++    }
++    /// A fresh serverbound play splitter. Play support is separate from the
++    /// configuration splitter and remains disabled unless the host opts in.
++    fn play_splitter(&self) -> Option<Box<dyn Splitting>> {
 +        None
 +    }
 +}
@@ -2311,7 +2380,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner.rs b/crates/horizon-cli
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner.rs
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,860 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Partial ordered early-configuration owner, not a connection-wide actor.
 +//!
@@ -2361,12 +2430,13 @@ new file mode 100644
 +//! construct this owner or the early configuration resource policy.
 +use std::{
 +    cell::Cell,
++    sync::{Arc, Mutex},
 +    time::{Duration, Instant},
 +};
 +
 +use horizon_protocol::{Error, connection::ConfigurationFence};
 +
-+use super::early_configuration::{ConnectionLimits, Endpoint, Profile, Reply, SplitHandler};
++use super::early_configuration::{ConnectionLimits, Endpoint, Profile, Reply, SplitGrant, SplitHandler};
 +
 +/// Encode `reply` as the complete protocol-767 serverbound custom-payload
 +/// original (pinned packet id, channel identifier, raw body), the layout the
@@ -2380,6 +2450,36 @@ new file mode 100644
 +    let pinned = ServerVersion::V1_21_1
 +        .serverbound_id_up(State::Configuration, sb::CUSTOM_PAYLOAD)
 +        .ok_or_else(|| Error::new("split_original_unmapped"))?;
++    let mut original = Writer::new();
++    original
++        .data
++        .try_reserve_exact(5 + 3 + reply.channel.len() + reply.body.len())
++        .map_err(|_| Error::new("split_original_allocation"))?;
++    original.varint(pinned);
++    original.string(&reply.channel);
++    original.bytes(&reply.body);
++    Ok(original.data)
++}
++
++/// Encode the complete pinned protocol-767 play custom-payload original. Use
++/// the real play codec to derive its phase-specific packet id.
++fn serverbound_play_original(reply: Reply) -> horizon_protocol::Result<Vec<u8>> {
++    use horizon_protocol::buf::Writer;
++    if reply.channel == SPLIT_CHANNEL {
++        return Err(Error::new("raw_split_reply"));
++    }
++    let probe = super::play::Serverbound::CustomPayload(super::cfg::CustomPayload {
++        channel: reply.channel.clone(),
++        data: Vec::new(),
++    })
++    .try_encode()
++    .map_err(|_| Error::new("split_play_original_encode"))?;
++    let (pinned, at) = read_varint(&probe).ok_or_else(|| Error::new("split_play_original_encode"))?;
++    if at >= probe.len() {
++        return Err(Error::new("split_play_original_encode"));
++    }
++    let pinned = i32::try_from(pinned)
++        .map_err(|_| Error::new("split_play_original_encode"))?;
 +    let mut original = Writer::new();
 +    original
 +        .data
@@ -2405,7 +2505,7 @@ new file mode 100644
 +/// The splitter's output must be a real multi-part split of exactly `original`:
 +/// 2..=256 fragments, each within the serverbound body limit, with First /
 +/// Middle / Last markers whose contents concatenate to the original.
-+fn verify_fragments(original: &[u8], fragments: &[Vec<u8>]) -> Result<(), &'static str> {
++pub(crate) fn verify_fragments(original: &[u8], fragments: &[Vec<u8>]) -> Result<(), &'static str> {
 +    use super::early_configuration::MAX_BODY;
 +    const INVALID: &str = "invalid_split_encoding";
 +    if fragments.len() < 2 || fragments.len() > 256 {
@@ -2579,7 +2679,6 @@ new file mode 100644
 +        }
 +        Ok(())
 +    }
-+
 +    /// The fence every reply batch of this epoch must be admitted under. `None`
 +    /// only for an unbound owner (selected owner-direct tests); the runtime
 +    /// configure path always binds. Never a fresh capture at admission time.
@@ -2818,6 +2917,14 @@ new file mode 100644
 +        result.map_err(|error| self.fail(Error::new(format!("{:?}", error.0))))
 +    }
 +
++    /// The final negotiated setup grant to carry into the following play phase.
++    /// A failed endpoint never authorizes either direction.
++    pub(crate) fn split_grant(&self) -> super::early_configuration::SplitGrant {
++        self.endpoint
++            .as_ref()
++            .map_or(super::early_configuration::SplitGrant::None, Endpoint::split_grant)
++    }
++
 +    /// Terminal teardown: poison the epoch, drop partial assembly and reset the
 +    /// bridge. Idempotent; also runs on Drop so every exit path cleans up.
 +    pub(crate) fn terminate(&mut self) {
@@ -2865,56 +2972,105 @@ new file mode 100644
 +    pub(crate) fn set_split_grant(&self, grant: SplitGrant) {
 +        self.split_grant.set(grant);
 +    }
++
++    /// Prepare play replies under the grant captured from the configuration
++    /// setup. Every oversized original is encoded once, split once, verified,
++    /// and returned as one complete batch before the writer admits any packet.
++    pub(crate) fn prepare_play_outbound(
++        &self,
++        replies: Vec<Reply>,
++    ) -> horizon_protocol::Result<Vec<Reply>> {
++        use super::early_configuration::{MAX_BODY, MAX_SPLIT_REPLY_BYTES, SPLIT_CHANNEL};
++        if replies.iter().any(|reply| reply.channel == SPLIT_CHANNEL) {
++            return Err(Error::new("raw_split_reply"));
++        }
++        if replies.iter().all(|reply| reply.body.len() <= MAX_BODY) {
++            return Ok(replies);
++        }
++        if !self.split_grant().outbound() {
++            return Err(Error::new("reply_split_not_negotiated"));
++        }
++        let Some(handler) = self.profile.split_handler() else {
++            return Err(Error::new("split_handler_not_installed"));
++        };
++        let Some(splitter) = handler.play_splitter() else {
++            return Err(Error::new("play_split_handler_not_installed"));
++        };
++        let mut output = Vec::new();
++        for reply in replies {
++            if reply.body.len() <= MAX_BODY {
++                output.push(reply);
++                continue;
++            }
++            if reply.body.len() > MAX_SPLIT_REPLY_BYTES {
++                return Err(Error::new("reply_split_size_limit"));
++            }
++            let original = serverbound_play_original(reply)?;
++            let fragments = splitter
++                .encode(&original)
++                .map_err(|error| Error::new(format!("play_split_encode: {error}")))?;
++            verify_fragments(&original, &fragments)
++                .map_err(|error| Error::new(error))?;
++            output
++                .try_reserve(fragments.len())
++                .map_err(|_| Error::new("play_split_allocation"))?;
++            output.extend(fragments.into_iter().map(|body| Reply {
++                channel: SPLIT_CHANNEL.to_owned(),
++                body,
++            }));
++        }
++        Ok(output)
++    }
 +}
 +
-+/// The explicit-profile ledger: login ingress, configuration traffic and play
-+/// ingress/engine replies, plus the number of epochs begun. Game-thread writes
-+/// are not yet covered. Single-threaded
-+/// (the connection's network thread). Any refusal, including an epoch-local one
-+/// charged through it, is sticky for the whole connection.
++/// Shared connection policy. The network thread and game-thread writer use the
++/// same lock so every explicit play packet is charged against one atomic budget.
++#[derive(Default)]
++struct ConnectionLedgerState {
++    configurations: usize,
++    login_packets: usize,
++    used: (usize, usize),
++    failed: bool,
++}
++#[derive(Clone)]
 +pub(crate) struct ConnectionLedger {
 +    limits: ConnectionLimits,
-+    configurations: Cell<usize>,
-+    login_packets: Cell<usize>,
-+    used: Cell<(usize, usize)>,
-+    failed: Cell<bool>,
++    state: Arc<Mutex<ConnectionLedgerState>>,
 +    base: Instant,
 +}
 +impl ConnectionLedger {
 +    pub(crate) fn new(limits: ConnectionLimits) -> Self {
 +        Self {
 +            limits,
-+            configurations: Cell::new(0),
-+            login_packets: Cell::new(0),
-+            used: Cell::new((0, 0)),
-+            failed: Cell::new(false),
++            state: Arc::new(Mutex::new(ConnectionLedgerState::default())),
 +            base: Instant::now(),
 +        }
 +    }
 +    fn refuse(&self, why: &str) -> Error {
-+        self.failed.set(true);
++        self.state.lock().unwrap().failed = true;
 +        Error::new(why)
 +    }
++    pub(crate) fn fail(&self) {
++        self.state.lock().unwrap().failed = true;
++    }
 +    pub(crate) fn poll(&self) -> horizon_protocol::Result<()> {
-+        if self.failed.get() {
++        if self.state.lock().unwrap().failed {
 +            return Err(Error::new("connection policy terminated"));
 +        }
 +        Ok(())
 +    }
 +    /// Configuration epochs begun so far, the initial one included.
 +    pub(crate) fn configurations(&self) -> usize {
-+        self.configurations.get()
++        self.state.lock().unwrap().configurations
 +    }
 +    /// Cumulative (packets, bytes) charged across the connection.
 +    pub(crate) fn used(&self) -> (usize, usize) {
-+        self.used.get()
++        self.state.lock().unwrap().used
 +    }
 +    /// Charge an entire play-phase ingress original or outbound batch. It uses
 +    /// the same allowance as login/configuration; a refusal commits no debit.
 +    pub(crate) fn charge_play(&self, packets: usize, bytes: usize) -> horizon_protocol::Result<()> {
-+        self.poll()?;
-+        let next = self.next(packets, bytes)?;
-+        self.used.set(next);
++        self.debit(packets, bytes)?;
 +        Ok(())
 +    }
 +    /// The absolute login deadline, measured from ledger creation.
@@ -2926,40 +3082,64 @@ new file mode 100644
 +    }
 +    /// Charge one login-phase ingress packet BEFORE it is decoded or answered.
 +    pub(crate) fn charge_login(&self, bytes: usize) -> horizon_protocol::Result<()> {
-+        self.poll()?;
 +        if self.login_expired() {
 +            return Err(self.refuse("login lifetime exceeded"));
 +        }
-+        let packets = self.login_packets.get().saturating_add(1);
-+        if packets > self.limits.login_packets {
-+            return Err(self.refuse("login traffic limit"));
++        let mut state = self.state.lock().unwrap();
++        if state.failed {
++            return Err(Error::new("connection policy terminated"));
 +        }
-+        let next = self.next(1, bytes)?;
-+        self.used.set(next);
-+        self.login_packets.set(packets);
++        let packets = state.login_packets.saturating_add(1);
++        if packets > self.limits.login_packets {
++            state.failed = true;
++            return Err(Error::new("login traffic limit"));
++        }
++        let next = Self::next(&mut state, self.limits, 1, bytes)?;
++        state.used = next;
++        state.login_packets = packets;
 +        Ok(())
 +    }
 +    /// Admit one more configuration epoch BEFORE its bridge, owner or ordering
 +    /// exist. A refused epoch never begins Loader work.
 +    pub(crate) fn admit_configuration(&self) -> horizon_protocol::Result<()> {
-+        self.poll()?;
-+        let next = self.configurations.get().saturating_add(1);
-+        if next > self.limits.configurations {
-+            return Err(self.refuse("configuration epoch limit"));
++        let mut state = self.state.lock().unwrap();
++        if state.failed {
++            return Err(Error::new("connection policy terminated"));
 +        }
-+        self.configurations.set(next);
++        let next = state.configurations.saturating_add(1);
++        if next > self.limits.configurations {
++            state.failed = true;
++            return Err(Error::new("configuration epoch limit"));
++        }
++        state.configurations = next;
 +        Ok(())
 +    }
-+    /// The totals after a charge, without committing it. A breach is sticky.
-+    fn next(&self, packets: usize, bytes: usize) -> horizon_protocol::Result<(usize, usize)> {
-+        let used = self.used.get();
-+        match used.0.checked_add(packets).zip(used.1.checked_add(bytes)) {
++    /// Charge under one lock shared with game-thread output admission.
++    fn debit(&self, packets: usize, bytes: usize) -> horizon_protocol::Result<(usize, usize)> {
++        let mut state = self.state.lock().unwrap();
++        if state.failed {
++            return Err(Error::new("connection policy terminated"));
++        }
++        let next = Self::next(&mut state, self.limits, packets, bytes)?;
++        state.used = next;
++        Ok(next)
++    }
++    fn next(
++        state: &mut ConnectionLedgerState,
++        limits: ConnectionLimits,
++        packets: usize,
++        bytes: usize,
++    ) -> horizon_protocol::Result<(usize, usize)> {
++        match state.used.0.checked_add(packets).zip(state.used.1.checked_add(bytes)) {
 +            Some((packets, bytes))
-+                if packets <= self.limits.packets && bytes <= self.limits.bytes =>
++                if packets <= limits.packets && bytes <= limits.bytes =>
 +            {
 +                Ok((packets, bytes))
 +            }
-+            _ => Err(self.refuse("connection-wide explicit traffic limit")),
++            _ => {
++                state.failed = true;
++                Err(Error::new("connection-wide explicit traffic limit"))
++            }
 +        }
 +    }
 +}
@@ -3003,7 +3183,7 @@ new file mode 100644
 +    fn fail(&self) {
 +        self.failed.set(true);
 +        if let Some(ledger) = self.ledger {
-+            ledger.failed.set(true);
++            ledger.fail();
 +        }
 +    }
 +    pub(crate) fn poll(&self) -> horizon_protocol::Result<()> {
@@ -3041,20 +3221,13 @@ new file mode 100644
 +        };
 +        // Both or neither: the connection ledger is only debited together with
 +        // the epoch, and its breach terminates the epoch too.
-+        let connection = match self.ledger {
-+            Some(ledger) => match ledger.next(packets, bytes) {
-+                Ok(totals) => Some((ledger, totals)),
-+                Err(error) => {
-+                    self.failed.set(true);
-+                    return Err(error);
-+                }
-+            },
-+            None => None,
-+        };
-+        self.used.set(next);
-+        if let Some((ledger, totals)) = connection {
-+            ledger.used.set(totals);
++        if let Some(ledger) = self.ledger
++            && let Err(error) = ledger.debit(packets, bytes)
++        {
++            self.failed.set(true);
++            return Err(error);
 +        }
++        self.used.set(next);
 +        Ok(())
 +    }
 +    pub(crate) fn outbound(&self, bodies: &[Vec<u8>]) -> horizon_protocol::Result<()> {
@@ -3072,7 +3245,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,4324 @@
+@@ -0,0 +1,4827 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -5052,6 +5225,7 @@ new file mode 100644
 +) -> (ConnReader, Arc<Mutex<Option<QueuedWriter>>>, Connection) {
 +    use horizon_protocol::{buf::Writer, ids};
 +    let (client, mut peer) = configured_pair_over(wire);
++    client.reader.order_configuration().unwrap();
 +    let (mut reader, mut writer) = client.split();
 +    peer.send(&[3]).unwrap(); // 767 wire clientbound finish_configuration
 +    recv_until(
@@ -6260,10 +6434,11 @@ new file mode 100644
 +    mod tests {
 +        use super::super::*;
 +        use crate::neoforge_compat_bridge::{
-+            CompatFactory, TestPlayFactory, TestPlugFactory, TestPlugRoute, example_mod,
++            CompatFactory, CompatSplitHandler, TestPlayFactory, TestPlugFactory, TestPlugRoute, example_mod,
 +            stock_script,
 +        };
 +        use horizon_neoforge_compat::modded::{ConnectionProtocol, Flow};
++        use horizon_neoforge_compat::negotiation::Direction;
 +        use horizon_protocol::State;
 +
 +        const V767: horizon_protocol::adapter::ServerVersion =
@@ -6328,6 +6503,32 @@ new file mode 100644
 +            stock_server_with(peer, log, &[], keepalive_play)
 +        }
 +
++        fn split_server(
++            peer: &mut Connection,
++            log: &mut PeerLog,
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> Option<()> {
++            stock_server_with(
++                peer,
++                log,
++                &[(ConnectionProtocol::Configuration, "neoforge:split", None)],
++                play,
++            )
++        }
++
++        fn split_server_after_login(
++            peer: &mut Connection,
++            log: &mut PeerLog,
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> Option<()> {
++            stock_server_after_login(
++                peer,
++                log,
++                &[(ConnectionProtocol::Configuration, "neoforge:split", None)],
++                play,
++            )
++        }
++
 +        /// Step-3 play: the actual play loop must answer a keepalive.
 +        fn keepalive_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
@@ -6346,6 +6547,103 @@ new file mode 100644
 +            Some(())
 +        }
 +
++        fn clientbound_split_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            use horizon_neoforge_compat::split::{OutboundPacket, OutboundSplitter};
++            let original_body = vec![0x31; 70_000];
++            let original = wire_play_as_v1_21_1(&play::Clientbound::CustomPayload(
++                cfg::CustomPayload {
++                    channel: LARGE_CHANNEL.into(),
++                    data: original_body.clone(),
++                },
++            ));
++            let splitter = OutboundSplitter::new(
++                Flow::Clientbound,
++                ConnectionProtocol::Play,
++                32_767,
++            )
++            .ok()?;
++            let OutboundPacket::Split(fragments) = splitter.encode(&original).ok()? else {
++                panic!("oversized play original must split")
++            };
++            assert!(fragments.len() >= 2);
++            for data in fragments {
++                peer.send(&wire_play_as_v1_21_1(&play::Clientbound::CustomPayload(
++                    cfg::CustomPayload {
++                        channel: "neoforge:split".into(),
++                        data,
++                    },
++                )))
++                .ok()?;
++            }
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            loop {
++                let (wire, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, wire)?;
++                match play::Serverbound::decode(id, &body) {
++                    Ok(play::Serverbound::KeepAlive(k)) => {
++                        assert_eq!(k.id, PLAY_KEEPALIVE);
++                        break;
++                    }
++                    Ok(play::Serverbound::CustomPayload(p)) => {
++                        log.play_payloads.push((p.channel, p.data));
++                    }
++                    _ => {}
++                }
++            }
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++
++        fn serverbound_split_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            use horizon_neoforge_compat::split::Reassembler;
++            peer.send(&play_payload(LARGE_CHANNEL, vec![7])).ok()?;
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            let mut reassembler = Reassembler::new();
++            let base = Instant::now();
++            let mut originals = Vec::new();
++            loop {
++                let (wire, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, wire)?;
++                match play::Serverbound::decode(id, &body) {
++                    Ok(play::Serverbound::KeepAlive(k)) => {
++                        assert_eq!(k.id, PLAY_KEEPALIVE);
++                        break;
++                    }
++                    Ok(play::Serverbound::CustomPayload(p)) => {
++                        if p.channel == "neoforge:split" {
++                            if let Some(original) = reassembler
++                                .receive(&p.data, base.elapsed().as_millis() as u64)
++                                .unwrap()
++                            {
++                                originals.push(original);
++                            }
++                        } else {
++                            log.play_payloads.push((p.channel, p.data));
++                        }
++                    }
++                    _ => {}
++                }
++            }
++            assert_eq!(originals.len(), 1);
++            let original = &originals[0];
++            let (id, at) = packet_id(original).unwrap();
++            let play::Serverbound::CustomPayload(payload) =
++                play::Serverbound::decode(id, &original[at..]).unwrap()
++            else {
++                panic!("reassembled original is not a play payload")
++            };
++            assert_eq!(payload.channel, LARGE_CHANNEL);
++            assert_eq!(payload.data, vec![0x5a; 70_000]);
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++
 +        /// The stock server, also running mods that register `extra` (the
 +        /// server copy of `example_mod`, GOAL.md step 5), then `play`.
 +        fn stock_server_with(
@@ -6357,6 +6655,57 @@ new file mode 100644
 +            peer.send(&wire_login_finished()).ok()?;
 +            let (ack, _) = peer.recv().ok()?;
 +            assert_eq!(ack, 3, "767 login_acknowledged");
++            log.stage = "login";
++            for (channel, body) in stock_script::opening() {
++                peer.send(&payload(channel, body)).ok()?;
++            }
++            peer.send(&wire_as_v1_21_1(&cfg::Clientbound::Ping(cfg::Ping {
++                id: 0,
++            })))
++            .ok()?;
++            let query = reply_on(peer, log, stock_script::QUERY)?;
++            log.stage = "neoforge:negotiation";
++            let (setup, listening) =
++                stock_script::setup_with(&query, extra).expect("stock negotiation");
++            peer.send(&payload(stock_script::SETUP, setup)).ok()?;
++            reply_on(peer, log, "minecraft:register")?;
++            peer.send(&payload("minecraft:register", listening)).ok()?;
++            let mut brand = horizon_protocol::buf::Writer::new();
++            brand.string("neoforge");
++            peer.send(&payload("minecraft:brand", brand.data)).ok()?;
++            for (channel, body, answer) in stock_script::tasks() {
++                peer.send(&payload(channel, body)).ok()?;
++                reply_on(peer, log, answer)?;
++                log.stage = channel;
++            }
++            peer.send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++                Empty,
++            )))
++            .ok()?;
++            loop {
++                if let cfg::Serverbound::FinishConfiguration(_) = next_cfg(peer, log)? {
++                    break;
++                }
++            }
++            log.finish_acknowledged = true;
++            play(peer, log)?;
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
++                cfg::Disconnect {
++                    reason: horizon_core::nbt::Tag::String("scripted stock peer done".into()),
++                },
++            )))
++            .ok()?;
++            Some(())
++        }
++
++        /// Run the configuration and play scripts after a prepared adapted
++        /// connection has already completed login, retaining its TCP transforms.
++        fn stock_server_after_login(
++            peer: &mut Connection,
++            log: &mut PeerLog,
++            extra: &[(ConnectionProtocol, &str, Option<Flow>)],
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> Option<()> {
 +            log.stage = "login";
 +            for (channel, body) in stock_script::opening() {
 +                peer.send(&payload(channel, body)).ok()?;
@@ -6485,6 +6834,86 @@ new file mode 100644
 +            (result, seen)
 +        }
 +
++        fn configured_split_join_over(
++            wire: Wire,
++            profile: &Profile,
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
++            use horizon_world::native_load_context::DataLoadOrigin;
++            use ordered_owner::{ConnectionLedger, SplitGrant};
++            let root = std::env::temp_dir().join(format!("horizon-play-split-{}", next_serial()));
++            std::fs::create_dir_all(&root).unwrap();
++            std::fs::write(root.join("items.json"), "{}").unwrap();
++            let resources =
++                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++            let payloads =
++                crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
++            let (send, events) = event_channel();
++            let lang = Language::new();
++            let configuring = Arc::new(AtomicBool::new(true));
++            let (mut client, mut peer) = configured_pair_over(wire);
++            client
++                .send(&cfg::Serverbound::ClientInformation(cfg::ClientInformation::new(2)).encode())
++                .unwrap();
++            let (mut reader, writer) = client.split();
++            let explicit = ordered_owner::ExplicitConnection::new(profile);
++            let writer = QueuedWriter::new(writer)
++                .unwrap()
++                .with_play_ledger(explicit.ledger.clone());
++            let writer = Arc::new(Mutex::new(Some(writer)));
++            let server = std::thread::spawn(move || {
++                let mut log = PeerLog::default();
++                let _ = stock_server_after_login(
++                    &mut peer,
++                    &mut log,
++                    &[(ConnectionProtocol::Configuration, "neoforge:split", None)],
++                    play,
++                );
++                while peer.recv().is_ok() {
++                    log.after += 1;
++                }
++                log
++            });
++            let result = match configure_with_profile(
++                &mut reader,
++                &writer,
++                &configuring,
++                &lang,
++                &send,
++                &Cookies::default(),
++                &resources,
++                &payloads,
++                true,
++                Some(&explicit),
++            ) {
++                Ok(_) => {
++                    assert_eq!(explicit.split_grant(), SplitGrant::Bidirectional);
++                    configuring.store(false, Ordering::Release);
++                    receive_play_with_profile(
++                        &mut reader,
++                        &writer,
++                        &configuring,
++                        &lang,
++                        &send,
++                        &Cookies::default(),
++                        &crate::lod_net::Inbox::default(),
++                        &resources,
++                        &Arc::new(Mutex::new(None)),
++                        &payloads,
++                        Some(&explicit),
++                    )
++                }
++                Err(error) => Err(error),
++            };
++            let log = server.join().unwrap();
++            let mut seen = Vec::new();
++            while let Ok(receipt) = events.try_recv_owned() {
++                seen.push(receipt.into_parts().0);
++            }
++            std::fs::remove_dir_all(root).unwrap();
++            (result, log, seen)
++        }
++
 +        fn test_play_profile(play: bool) -> Profile {
 +            let profile = Profile::neoforge(
 +                "1.21.1",
@@ -6494,6 +6923,7 @@ new file mode 100644
 +                vec![],
 +                Arc::new(TestPlayFactory {
 +                    pack_sha256: [7; 32],
++                    split_direction: None,
 +                }),
 +            )
 +            .unwrap();
@@ -6504,10 +6934,256 @@ new file mode 100644
 +            }
 +        }
 +
++        const LARGE_CHANNEL: &str = "example_mod:large";
++        struct LargeRoute {
++            seen: Arc<Mutex<Vec<Vec<u8>>>>,
++            reply_bytes: usize,
++        }
++        impl early_configuration::PlugRoute for LargeRoute {
++            fn owns(&self, channel: &str) -> bool {
++                channel == LARGE_CHANNEL
++            }
++            fn deliver(
++                &self,
++                channel: &str,
++                body: &[u8],
++            ) -> early_configuration::Result<Vec<early_configuration::Reply>> {
++                if channel != LARGE_CHANNEL {
++                    return Err(early_configuration::Failure("unexpected_large_channel"));
++                }
++                self.seen.lock().unwrap().push(body.to_vec());
++                if self.reply_bytes == 0 {
++                    return Ok(Vec::new());
++                }
++                Ok(vec![early_configuration::Reply {
++                    channel: channel.to_owned(),
++                    body: vec![0x5a; self.reply_bytes],
++                }])
++            }
++        }
++
++        fn split_play_profile(
++            seen: Arc<Mutex<Vec<Vec<u8>>>>,
++            reply_bytes: usize,
++        ) -> Profile {
++            Profile::neoforge(
++                "1.21.1",
++                767,
++                "21.1.248",
++                [7; 32],
++                vec![],
++                Arc::new(TestPlayFactory {
++                    pack_sha256: [7; 32],
++                    split_direction: Some(Direction::Bidirectional),
++                }),
++            )
++            .unwrap()
++            .with_test_only_play()
++            .with_split_handler(Arc::new(CompatSplitHandler))
++            .with_plug_route(Arc::new(LargeRoute { seen, reply_bytes }))
++        }
++
 +        fn joined(events: &[Event]) -> bool {
 +            events
 +                .iter()
 +                .any(|event| matches!(event, Event::Joined { .. }))
++        }
++
++        fn clientbound_split_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            split_server(peer, log, clientbound_split_play)
++        }
++
++        #[test]
++        fn owner_reassembles_negotiated_clientbound_play_split_once() {
++            let seen = Arc::new(Mutex::new(Vec::new()));
++            let profile = split_play_profile(seen.clone(), 0);
++            let (result, log, events) = peer_join(&profile, clientbound_split_server);
++            let reason = result.unwrap_or_else(|error| {
++                panic!("scripted split peer should close normally: {}", error.text)
++            });
++            assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
++            assert_eq!(*seen.lock().unwrap(), vec![vec![0x31; 70_000]]);
++            assert!(log.finish_acknowledged && log.play_keepalive_answered);
++            assert!(joined(&events));
++            assert!(log.play_payloads.is_empty(), "fragments never reach server as replies");
++        }
++
++        fn serverbound_split_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            split_server(peer, log, serverbound_split_play)
++        }
++
++        #[test]
++        fn owner_splits_negotiated_serverbound_play_reply_as_one_batch() {
++            let seen = Arc::new(Mutex::new(Vec::new()));
++            let profile = split_play_profile(seen.clone(), 70_000);
++            let (result, log, events) = peer_join(&profile, serverbound_split_server);
++            let reason = result.unwrap_or_else(|error| {
++                panic!("scripted split peer should close normally: {}", error.text)
++            });
++            assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
++            assert_eq!(*seen.lock().unwrap(), vec![vec![7]]);
++            assert!(log.finish_acknowledged && log.play_keepalive_answered);
++            assert!(joined(&events));
++            assert!(
++                log.play_payloads.iter().all(|(channel, _)| channel == "neoforge:split"),
++                "only owner-produced split envelopes reach the server"
++            );
++        }
++
++        #[test]
++        fn owner_play_split_both_directions_cross_tcp_compression_encryption_matrix() {
++            for wire in TCP_MATRIX {
++                let seen = Arc::new(Mutex::new(Vec::new()));
++                let profile = split_play_profile(seen.clone(), 0);
++                let (result, log, _) =
++                    configured_split_join_over(wire, &profile, clientbound_split_play);
++                let reason = result.unwrap_err();
++                assert!(reason.text.contains("scripted stock peer done"), "{reason}");
++                assert_eq!(*seen.lock().unwrap(), vec![vec![0x31; 70_000]], "{wire:?}");
++                assert!(log.finish_acknowledged && log.play_keepalive_answered, "{wire:?}");
++                assert!(log.play_payloads.is_empty(), "{wire:?}: no fragment reply");
++
++                let seen = Arc::new(Mutex::new(Vec::new()));
++                let profile = split_play_profile(seen.clone(), 70_000);
++                let (result, log, _) =
++                    configured_split_join_over(wire, &profile, serverbound_split_play);
++                let reason = result.unwrap_err();
++                assert!(reason.text.contains("scripted stock peer done"), "{reason}");
++                assert_eq!(*seen.lock().unwrap(), vec![vec![7]], "{wire:?}");
++                assert!(log.finish_acknowledged && log.play_keepalive_answered, "{wire:?}");
++                assert!(
++                    log.play_payloads.iter().all(|(channel, _)| channel == "neoforge:split"),
++                    "{wire:?}: only owner fragments reach the server"
++                );
++            }
++        }
++
++        #[test]
++        fn owner_generic_play_jobs_are_phase_fenced_and_accounted_on_tcp_matrix() {
++            use ordered_owner::{ConnectionLedger, ConnectionLimits};
++            for wire in TCP_MATRIX {
++                let (_reader, writer, mut peer) = ordered_play_pair_over(wire);
++                let ledger = ConnectionLedger::new(ConnectionLimits::default());
++                {
++                    let mut slot = writer.lock().unwrap();
++                    let queued = slot.take().unwrap().with_play_ledger(ledger.clone());
++                    *slot = Some(queued);
++                }
++                let body = play::Serverbound::KeepAlive(cfg::KeepAlive { id: 79 }).encode();
++                let packet_bytes = body.len();
++                let prepared = writer
++                    .lock()
++                    .unwrap()
++                    .as_ref()
++                    .unwrap()
++                    .prepare_batch(vec![body.clone()])
++                    .unwrap();
++                assert_eq!(ledger.used(), (1, packet_bytes), "{wire:?}: prepared charge");
++                writer
++                    .lock()
++                    .unwrap()
++                    .as_ref()
++                    .unwrap()
++                    .send_prepared_batch(prepared)
++                    .unwrap()
++                    .wait(Duration::from_secs(2))
++                    .unwrap();
++                let game_writer = writer.lock().unwrap();
++                game_writer.as_ref().unwrap().send(&body).unwrap();
++                assert_eq!(ledger.used(), (2, packet_bytes * 2), "{wire:?}: game-thread charge");
++                let prepared_packet = game_writer
++                    .as_ref()
++                    .unwrap()
++                    .prepare_packet(body.clone())
++                    .unwrap();
++                assert_eq!(ledger.used(), (3, packet_bytes * 3), "{wire:?}: prepared API charge");
++                prepared_packet.publish();
++                assert_eq!(ledger.used(), (3, packet_bytes * 3), "{wire:?}: one-time charge");
++                drop(game_writer);
++                for expected in 0..3 {
++                    let (wire_id, payload) = peer.recv().unwrap();
++                    let pinned = V767.serverbound_id_up(State::Play, wire_id).unwrap();
++                    assert!(matches!(
++                        play::Serverbound::decode(pinned, &payload),
++                        Ok(play::Serverbound::KeepAlive(cfg::KeepAlive { id: 79 }))
++                    ), "{wire:?}/{expected}: adapter-mapped game packet");
++                }
++                writer.lock().unwrap().take().unwrap().shutdown();
++            }
++
++            let (_reader, writer, mut peer) = ordered_play_pair();
++            let limits = ConnectionLimits {
++                bytes: 0,
++                ..ConnectionLimits::default()
++            };
++            let ledger = ConnectionLedger::new(limits);
++            {
++                let mut slot = writer.lock().unwrap();
++                *slot = Some(slot.take().unwrap().with_play_ledger(ledger.clone()));
++            }
++            let body = play::Serverbound::KeepAlive(cfg::KeepAlive { id: 80 }).encode();
++            let error = writer
++                .lock()
++                .unwrap()
++                .as_ref()
++                .unwrap()
++                .send(&body)
++                .unwrap_err();
++            assert!(error.to_string().contains("connection-wide explicit traffic limit"));
++            assert_eq!(ledger.used(), (0, 0), "refused packet spends no allowance");
++            assert!(peer.recv().is_err(), "refused game-thread packet is never queued");
++
++            let (mut reader, writer, mut peer) = ordered_play_pair();
++            let ledger = ConnectionLedger::new(ConnectionLimits::default());
++            {
++                let mut slot = writer.lock().unwrap();
++                *slot = Some(slot.take().unwrap().with_play_ledger(ledger));
++            }
++            let stale = writer
++                .lock()
++                .unwrap()
++                .as_ref()
++                .unwrap()
++                .prepare_batch(vec![play::Serverbound::KeepAlive(cfg::KeepAlive { id: 81 }).encode()])
++                .unwrap();
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::StartConfiguration(Empty)))
++                .unwrap();
++            reader.recv().unwrap();
++            let error = writer
++                .lock()
++                .unwrap()
++                .as_ref()
++                .unwrap()
++                .send_prepared_batch(stale)
++                .unwrap_err();
++            assert!(error.to_string().contains("stale play epoch fence"));
++            peer.reader
++                .set_read_timeout(Some(Duration::from_millis(100)))
++                .unwrap();
++            assert!(peer.recv().is_err(), "stale prepared job has no output");
++
++            let (mut reader, writer, mut peer) = ordered_play_pair();
++            let ledger = ConnectionLedger::new(ConnectionLimits::default());
++            {
++                let mut slot = writer.lock().unwrap();
++                *slot = Some(slot.take().unwrap().with_play_ledger(ledger));
++            }
++            let stale_packet = writer
++                .lock()
++                .unwrap()
++                .as_ref()
++                .unwrap()
++                .prepare_packet(play::Serverbound::KeepAlive(cfg::KeepAlive { id: 82 }).encode())
++                .unwrap();
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::StartConfiguration(Empty)))
++                .unwrap();
++            reader.recv().unwrap();
++            stale_packet.publish();
++            peer.reader
++                .set_read_timeout(Some(Duration::from_millis(100)))
++                .unwrap();
++            assert!(peer.recv().is_err(), "stale generic prepared packet has no output");
++            writer.lock().unwrap().take().unwrap().shutdown();
 +        }
 +
 +        #[test]
@@ -7400,19 +8076,23 @@ new file mode 100644
 diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-client/src/net/queued_writer.rs
 --- a/crates/horizon-client/src/net/queued_writer.rs
 +++ b/crates/horizon-client/src/net/queued_writer.rs
-@@ -5,7 +5,7 @@
+@@ -3,1 +3,2 @@
+-use horizon_mod_runtime::byte_channel::{self, Permit, ReserveError, Sender, TrySendError};
++use crate::net::ordered_owner::ConnectionLedger;
++use horizon_mod_runtime::byte_channel::{self, Permit, ReserveError, Sender, TrySendError};
+@@ -5,7 +6,7 @@
  use horizon_protocol::{
      Error, Result,
      adapter::ServerVersion,
 -    connection::{Closer, ConnWriter, Framing},
-+    connection::{Closer, ConfigurationFence, ConfigurationOrder, ConnWriter, Framing},
++    connection::{Closer, ConfigurationFence, ConfigurationOrder, ConnWriter, Framing, PlayFence},
      frame::FrameSize,
  };
  use mod_api::{PayloadFrameStage, PayloadId, PayloadSendError, SendPacketError};
-@@ -14,7 +14,64 @@
+@@ -14,7 +15,74 @@
      atomic::{AtomicBool, Ordering},
  };
-
+ 
 +use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
  use std::thread::JoinHandle;
 +use std::time::Duration;
@@ -7471,12 +8151,27 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +            .ok_or_else(|| Error::new("configuration batch byte limit"))
 +    })
 +}
-
++fn is_configuration_ack(body: &[u8]) -> bool {
++    let mut packet = horizon_protocol::buf::Reader::new(body);
++    let Ok(id) = packet.varint() else {
++        return false;
++    };
++    matches!(
++        crate::packets::play::Serverbound::decode(id, packet.rest()),
++        Ok(crate::packets::play::Serverbound::ConfigurationAcknowledged(_))
++    )
++}
+ 
  const CAPACITY: usize = 16 * 1024 * 1024;
  // Covers the pending transaction journal record as well as the queue's own node.
-@@ -22,7 +79,18 @@
+@@ -22,7 +90,34 @@
  enum WriteJob {
-     Packet(Vec<u8>),
+-    Packet(Vec<u8>),
++    Packet {
++        body: Vec<u8>,
++        fence: Option<ConfigurationFence>,
++        play_fence: Option<PlayFence>,
++    },
      Contents(Vec<u8>),
 +    /// A whole reply batch admitted under one reservation: framed and written in
 +    /// order within this single job, so nothing interleaves and a mid-batch write
@@ -7484,6 +8179,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +    Batch {
 +        bodies: Vec<Vec<u8>>,
 +        fence: Option<ConfigurationFence>,
++        play_fence: Option<PlayFence>,
 +        complete: SyncSender<Completion>,
 +    },
      Disconnect(Vec<u8>),
@@ -7491,9 +8187,20 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +    /// phase acknowledgement and its adapter transition, has been written.
 +    Barrier(SyncSender<Completion>),
  }
-
+ 
++enum BatchFence {
++    Configuration(ConfigurationFence),
++    Play(PlayFence),
++}
++/// Generic opaque writer work captured for one connection and one phase.
++pub(crate) struct PreparedWriteBatch {
++    bodies: Vec<Vec<u8>>,
++    fence: Option<BatchFence>,
++    capacity: usize,
++}
++
  #[derive(Clone)]
-@@ -33,8 +101,10 @@
+@@ -33,8 +128,11 @@
      // ConnWriter::send_contents returns after write_all; it does not flush.
      probe: Arc<[std::sync::atomic::AtomicUsize; 4]>,
      sender: Mutex<Option<Sender<WriteJob>>>,
@@ -7501,18 +8208,37 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
      worker: Mutex<Option<JoinHandle<ConnWriter>>>,
      framing: Framing,
 +    configuration_order: ConfigurationOrder,
++    play_ledger: Option<ConnectionLedger>,
      closer: Arc<Closer>,
      alive: Arc<AtomicBool>,
      retired: AtomicBool,
-@@ -155,6 +225,7 @@
+@@ -132,5 +230,9 @@
+         let prepared = if self.version == ServerVersion::Current {
+             self.prepare_contents(body)
+         } else {
+-            self.prepare_job(WriteJob::Packet(body))
++            self.prepare_job(WriteJob::Packet {
++                body,
++                fence: None,
++                play_fence: None,
++            })
+         };
+@@ -155,6 +257,14 @@
      }
      pub(crate) fn new(mut writer: ConnWriter) -> Result<Self> {
          let framing = writer.framing();
 +        let configuration_order = writer.configuration_order();
++        // Tests and any future owner may hand over a writer after it is already
++        // in play. Normal login construction still starts the API phase in config.
++        let initial_phase = if configuration_order.capture_play().ok().flatten().is_some() {
++            Phase::Play
++        } else {
++            Phase::Configuration
++        };
          let closer = Arc::new(writer.closer()?);
          let alive = Arc::new(AtomicBool::new(true));
          let version = writer.server_version();
-@@ -171,6 +242,11 @@
+@@ -171,6 +281,11 @@
              .name("horizon-net-write".into())
              .spawn(move || {
                  while let Ok(job) = receiver.recv() {
@@ -7524,18 +8250,34 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
                      let disconnect = matches!(&job, WriteJob::Disconnect(_));
                      #[cfg(any(test, feature = "test-payload-probe"))]
                      {
-@@ -178,6 +254,8 @@
-                             WriteJob::Packet(b)
-                             | WriteJob::Contents(b)
-                             | WriteJob::Disconnect(b) => b.len(),
+@@ -178,6 +293,8 @@
+-                            WriteJob::Packet(b)
+-                            | WriteJob::Contents(b)
+-                            | WriteJob::Disconnect(b) => b.len(),
++                            WriteJob::Packet { body, .. }
++                            | WriteJob::Contents(body)
++                            | WriteJob::Disconnect(body) => body.len(),
 +                            WriteJob::Batch { bodies, .. } => bodies.iter().map(Vec::len).sum(),
 +                            WriteJob::Barrier(_) => 0,
                          };
                          writing[0].fetch_add(1, Ordering::Relaxed);
                          writing[2].store(bytes, Ordering::Relaxed);
-@@ -186,6 +264,23 @@
+@@ -186,6 +303,45 @@
                      let result = match job {
-                         WriteJob::Packet(body) | WriteJob::Disconnect(body) => writer.send(&body),
+-                        WriteJob::Packet(body) | WriteJob::Disconnect(body) => writer.send(&body),
++                        WriteJob::Packet {
++                            body,
++                            fence,
++                            play_fence,
++                        } => match (fence, play_fence) {
++                            (Some(fence), None) => {
++                                writer.send_configuration_packet(&body, Some(fence))
++                            }
++                            (None, Some(fence)) => writer.send_play_packet(&body, fence),
++                            (None, None) => writer.send(&body),
++                            (Some(_), Some(_)) => Err(Error::new("ambiguous writer phase fence")),
++                        },
++                        WriteJob::Disconnect(body) => writer.send(&body),
                          WriteJob::Contents(contents) => writer.send_contents(&contents),
 +                        WriteJob::Barrier(complete) => {
 +                            let _ = complete.try_send(Ok(()));
@@ -7544,9 +8286,19 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +                        WriteJob::Batch {
 +                            bodies,
 +                            fence,
++                            play_fence,
 +                            complete,
 +                        } => {
-+                            let outcome = writer.send_configuration_batch(&bodies, fence);
++                            let outcome = match (fence, play_fence) {
++                                (Some(fence), None) => {
++                                    writer.send_configuration_batch(&bodies, Some(fence))
++                                }
++                                (None, Some(fence)) => writer.send_play_batch(&bodies, fence),
++                                (None, None) => writer.send_configuration_batch(&bodies, None),
++                                (Some(_), Some(_)) => {
++                                    Err(Error::new("ambiguous writer phase fence"))
++                                }
++                            };
 +                            // A capacity-one receipt cannot block this worker.
 +                            // Failure or cancellation remains terminal below.
 +                            let reported =
@@ -7557,7 +8309,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
                      };
                      #[cfg(any(test, feature = "test-payload-probe"))]
                      {
-@@ -208,10 +303,12 @@
+@@ -208,10 +364,13 @@
              #[cfg(any(test, feature = "test-payload-probe"))]
              probe,
              sender: Mutex::new(Some(sender)),
@@ -7567,10 +8319,14 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
              terminal: AtomicBool::new(false),
              framing,
 +            configuration_order,
++            play_ledger: None,
              closer,
              alive,
              version,
-@@ -222,6 +319,11 @@
+@@ -219,1 +378,1 @@
+-            phase: Mutex::new((0, Phase::Configuration)),
++            phase: Mutex::new((0, initial_phase)),
+@@ -222,6 +381,11 @@
      /// Stop acceptance, cancel unpublished reservations and drain published writes.
      pub(crate) fn drain_and_take(&self) -> Result<ConnWriter> {
          let mut sender = self.sender.lock().unwrap();
@@ -7582,17 +8338,63 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          self.retired.store(true, Ordering::Release);
          sender.take();
          drop(sender);
-@@ -274,6 +376,100 @@
+@@ -265,20 +429,231 @@
+     pub(crate) fn send(&self, body: &[u8]) -> Result<()> {
+         if !self.alive.load(Ordering::Acquire) {
+             return Err(Error::new("client writer disconnected"));
+         }
+         let owned = body.to_vec();
+         let capacity = owned.capacity();
++        let (fence, play_fence) = match self.configuration_order.capture() {
++            Ok(Some(fence)) => (Some(fence), None),
++            Ok(None) => (None, self.configuration_order.capture_play()?),
++            Err(_) if is_configuration_ack(&owned) => {
++                (None, self.configuration_order.capture_play_transition()?)
++            }
++            Err(error) => return Err(error),
++        };
++        let precharged_ack = play_fence
++            .as_ref()
++            .is_some_and(PlayFence::is_configuration_ack_transition);
++        if play_fence.is_some()
++            && !precharged_ack
++            && let Some(ledger) = &self.play_ledger
++            && let Err(error) = ledger.charge_play(1, owned.len())
++        {
++            self.shutdown();
++            return Err(error);
++        }
+         let sender = self.sender.lock().unwrap();
+         let Some(sender) = sender.as_ref() else {
+             return Err(Error::new("writer retired"));
          };
-         match sender.try_send(WriteJob::Packet(owned), capacity) {
+-        match sender.try_send(WriteJob::Packet(owned), capacity) {
++        match sender.try_send(
++            WriteJob::Packet {
++                body: owned,
++                fence,
++                play_fence,
++            },
++            capacity,
++        ) {
              Ok(()) => Ok(()),
+-            Err(TrySendError::Full(_)) => {
+-                self.alive.store(false, Ordering::Release);
+-                self.closer.close();
+-                Err(Error::new("client writer backpressure"))
+-            }
+-            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
 +            Err(TrySendError::Full(_)) => {
 +                self.alive.store(false, Ordering::Release);
 +                self.closer.close();
 +                Err(Error::new("client writer backpressure"))
 +            }
 +            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
-+        }
+         }
+     }
++    pub(crate) fn with_play_ledger(mut self, ledger: ConnectionLedger) -> Self {
++        self.play_ledger = Some(ledger);
++        self
 +    }
 +    /// Reserve one bounded job for the WHOLE batch, including retained outer
 +    /// vector capacity. Admission exposes zero packets on failure. The returned
@@ -7602,9 +8404,80 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
 +            return Err(Error::new("client writer disconnected"));
 +        }
++        let prepared = self.prepare_batch(bodies)?;
++        self.send_prepared_batch(prepared)
++    }
++    /// Capture adapter identity and phase before asynchronous work leaves its
++    /// owner. Prepared batches are one-shot and cannot migrate across phases.
++    pub(crate) fn prepare_batch(&self, bodies: Vec<Vec<u8>>) -> Result<PreparedWriteBatch> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
 +        let capacity = batch_charge(&bodies)?;
-+        let fence = self.configuration_order.capture()?;
-+        self.admit_batch(bodies, capacity, fence)
++        let configuration = self.configuration_order.capture()?;
++        let fence = if let Some(fence) = configuration {
++            Some(BatchFence::Configuration(fence))
++        } else {
++            self.configuration_order
++                .capture_play()?
++                .map(BatchFence::Play)
++        };
++        if matches!(fence, Some(BatchFence::Play(_)))
++            && let Some(ledger) = &self.play_ledger
++        {
++            let bytes = bodies
++                .iter()
++                .try_fold(0usize, |sum, body| sum.checked_add(body.len()))
++                .ok_or_else(|| Error::new("play batch byte overflow"))?;
++            if let Err(error) = ledger.charge_play(bodies.len(), bytes) {
++                self.shutdown();
++                return Err(error);
++            }
++        }
++        Ok(PreparedWriteBatch {
++            bodies,
++            fence,
++            capacity,
++        })
++    }
++    pub(crate) fn capture_play_fence(&self) -> Result<PlayFence> {
++        self.configuration_order
++            .capture_play()?
++            .ok_or_else(|| Error::new("missing ordered play fence"))
++    }
++    /// Retain a fence captured before host dispatch or outbound splitting.
++    pub(crate) fn prepare_play_batch(
++        &self,
++        bodies: Vec<Vec<u8>>,
++        fence: PlayFence,
++    ) -> Result<PreparedWriteBatch> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
++        let capacity = batch_charge(&bodies)?;
++        let fence = self.configuration_order.admit_play(&fence)?;
++        Ok(PreparedWriteBatch {
++            bodies,
++            fence: Some(BatchFence::Play(fence)),
++            capacity,
++        })
++    }
++    /// Admit previously prepared work only under its original connection and
++    /// phase fence. No re-capture can make stale work current again.
++    pub(crate) fn send_prepared_batch(&self, prepared: PreparedWriteBatch) -> Result<WriteReceipt> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
++        let (fence, play_fence) = match prepared.fence {
++            Some(BatchFence::Configuration(fence)) => {
++                (Some(self.configuration_order.admit(&fence)?), None)
++            }
++            Some(BatchFence::Play(fence)) => {
++                (None, Some(self.configuration_order.admit_play(&fence)?))
++            }
++            None => (None, None),
++        };
++        self.admit_batch(prepared.bodies, prepared.capacity, fence, play_fence)
 +    }
 +    /// Admit a whole batch under the fence its owning configuration epoch
 +    /// captured, NOT a fresh capture: work an old epoch produced can never be
@@ -7620,13 +8493,28 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        }
 +        let capacity = batch_charge(&bodies)?;
 +        let fence = self.configuration_order.admit(fence)?;
-+        self.admit_batch(bodies, capacity, Some(fence))
++        self.admit_batch(bodies, capacity, Some(fence), None)
++    }
++    /// Admit a play batch under the incarnation captured when its owner prepared
++    /// it. It cannot be remapped or emitted in a later phase or successor epoch.
++    pub(crate) fn send_play_epoch_batch(
++        &self,
++        bodies: Vec<Vec<u8>>,
++        fence: &PlayFence,
++    ) -> Result<WriteReceipt> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
++        let capacity = batch_charge(&bodies)?;
++        let fence = self.configuration_order.admit_play(fence)?;
++        self.admit_batch(bodies, capacity, None, Some(fence))
 +    }
 +    fn admit_batch(
 +        &self,
 +        bodies: Vec<Vec<u8>>,
 +        capacity: usize,
 +        fence: Option<ConfigurationFence>,
++        play_fence: Option<PlayFence>,
 +    ) -> Result<WriteReceipt> {
 +        let (complete, completion) = mpsc::sync_channel(1);
 +        let sender = self.sender.lock().unwrap();
@@ -7637,6 +8525,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +            WriteJob::Batch {
 +                bodies,
 +                fence,
++                play_fence,
 +                complete,
 +            },
 +            capacity,
@@ -7680,13 +8569,88 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +                    completed: false,
 +                })
 +            }
-             Err(TrySendError::Full(_)) => {
-                 self.alive.store(false, Ordering::Release);
-                 self.closer.close();
-@@ -340,6 +536,10 @@
-             WriteJob::Packet(bytes) | WriteJob::Contents(bytes) | WriteJob::Disconnect(bytes) => {
-                 bytes.capacity()
-             }
++            Err(TrySendError::Full(_)) => {
++                self.alive.store(false, Ordering::Release);
++                self.closer.close();
++                Err(Error::new("client writer backpressure"))
++            }
++            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
++        }
++    }
+@@ -322,13 +697,28 @@
+     fn prepare_contents(
+         &self,
+         body: Vec<u8>,
+     ) -> std::result::Result<PreparedPayload, PrepareFailure> {
+         if !self.alive.load(Ordering::Acquire) {
+             return Err(PrepareFailure::Closed);
+         }
++        let ordered = self
++            .configuration_order
++            .capture()
++            .map_err(PrepareFailure::Encode)?
++            .is_some()
++            || self
++                .configuration_order
++                .capture_play()
++                .map_err(PrepareFailure::Encode)?
++                .is_some();
++        if ordered {
++            return Err(PrepareFailure::Encode(Error::new(
++                "preframed contents bypass ordered adapter routing",
++            )));
++        }
+         let contents = self
+             .framing
+             .contents_owned(body)
+             .map_err(PrepareFailure::Encode)?;
+         self.prepare_job(WriteJob::Contents(contents))
+     }
+@@ -335,24 +725,69 @@
+     fn prepare_job(&self, job: WriteJob) -> std::result::Result<PreparedPayload, PrepareFailure> {
+         if !self.alive.load(Ordering::Acquire) {
+             return Err(PrepareFailure::Closed);
+         }
++        // PreparedPacket is a game-thread API. Capture its actual ordered play
++        // incarnation here so publication cannot become valid after re-entry.
++        let (job, play_charge) = match job {
++            WriteJob::Packet { body, .. } => {
++                let configuration = self
++                    .configuration_order
++                    .capture()
++                    .map_err(PrepareFailure::Encode)?;
++                if configuration.is_some() {
++                    return Err(PrepareFailure::Encode(Error::new(
++                        "prepared play packet outside play phase",
++                    )));
++                }
++                let play_fence = self
++                    .configuration_order
++                    .capture_play()
++                    .map_err(PrepareFailure::Encode)?;
++                let charge = if play_fence.is_some() && !is_configuration_ack(&body) {
++                    Some(body.len())
++                } else {
++                    None
++                };
++                (
++                    WriteJob::Packet {
++                        body,
++                        fence: None,
++                        play_fence,
++                    },
++                    charge,
++                )
++            }
++            other => (other, None),
++        };
+         let capacity = match &job {
+-            WriteJob::Packet(bytes) | WriteJob::Contents(bytes) | WriteJob::Disconnect(bytes) => {
+-                bytes.capacity()
+-            }
++            WriteJob::Packet { body: bytes, .. }
++            | WriteJob::Contents(bytes)
++            | WriteJob::Disconnect(bytes) => bytes.capacity(),
 +            WriteJob::Batch { bodies, .. } => {
 +                batch_charge(bodies).map_err(PrepareFailure::Encode)?
 +            }
@@ -7694,6 +8658,27 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          };
          let sender = self.sender.lock().unwrap();
          let permit = sender
+             .as_ref()
+             .ok_or(PrepareFailure::Closed)?
+             .reserve(capacity.saturating_add(PUBLICATION_OVERHEAD))
+             .map_err(|error| match error {
+                 ReserveError::Full => PrepareFailure::Full,
+                 ReserveError::Disconnected => PrepareFailure::Closed,
+             })?;
++        if let (Some(ledger), Some(bytes)) = (&self.play_ledger, play_charge)
++            && let Err(error) = ledger.charge_play(1, bytes)
++        {
++            drop(permit);
++            drop(sender);
++            self.shutdown();
++            return Err(PrepareFailure::Encode(error));
++        }
+         Ok(PreparedPayload {
+             permit,
+             job,
+             alive: self.alive.clone(),
+         })
+     }
 diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-protocol/src/adapter/session.rs
 --- a/crates/horizon-protocol/src/adapter/session.rs
 +++ b/crates/horizon-protocol/src/adapter/session.rs
@@ -7707,7 +8692,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
      },
  };
-
+ 
  use super::{ServerVersion, translate};
 +
 +mod neoforge_attributes;
@@ -7716,7 +8701,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
      Result, State,
      buf::{Reader, Writer},
 @@ -42,6 +45,9 @@
-
+ 
  /// Shared by a connection's reader and writer.
  pub struct Session {
 +    order: Mutex<()>,
@@ -7725,10 +8710,10 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
      pub version: ServerVersion,
      /// Dimension of the last play login or respawn, for older packets with only a local block position.
      pub(super) dimension: Mutex<String>,
-@@ -71,9 +77,63 @@
+@@ -71,9 +77,73 @@
      pub(super) outgoing: Mutex<Vec<Vec<u8>>>,
  }
-
+ 
 +/// A transaction over BOTH phases, translation and the queues translation creates.
 +/// Never acquire this while holding a queue mutex. Socket cancellation is lock-free.
 +/// Callers must not recursively call Session's public translation/queue methods.
@@ -7743,6 +8728,16 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +    pub(crate) fn configuration(&self) -> bool {
 +        self.session.reading() == State::Configuration
 +            && self.session.writing() == State::Configuration
++            && self.generation() != u64::MAX
++    }
++    pub(crate) fn play(&self) -> bool {
++        self.session.reading() == State::Play
++            && self.session.writing() == State::Play
++            && self.generation() != u64::MAX
++    }
++    pub(crate) fn play_to_configuration(&self) -> bool {
++        self.session.reading() == State::Configuration
++            && self.session.writing() == State::Play
 +            && self.generation() != u64::MAX
 +    }
 +    pub(crate) fn clientbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
@@ -7789,7 +8784,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
              version,
              dimension: Mutex::new("minecraft:overworld".into()),
              local_player: Mutex::new(None),
-@@ -103,9 +163,25 @@
+@@ -103,9 +173,25 @@
          from_u8(self.writing.load(Ordering::Acquire))
      }
      fn set_reading(&self, state: State) {
@@ -7814,8 +8809,8 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +        }
          self.writing.store(to_u8(state), Ordering::Release);
      }
-
-@@ -143,6 +219,9 @@
+ 
+@@ -143,6 +229,9 @@
      /// A packet the server sent, as the pinned version numbers and lays it out. `None` drops it: Horizon
      /// knows no such packet.
      pub fn clientbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
@@ -7825,7 +8820,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.reading();
          let recipe_book = if self.version.at_most(ServerVersion::V1_20_3) {
              63
-@@ -176,6 +255,27 @@
+@@ -176,6 +265,27 @@
              }
              _ => {}
          }
@@ -7853,10 +8848,10 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          // A packet the translation can't read goes on as it came, as an unknown packet would: Horizon's
          // own reader then skips it or reports it, rather than the connection dropping here.
          let translated = match translate::clientbound(self, state, pinned, &payload) {
-@@ -207,9 +307,39 @@
+@@ -207,9 +317,39 @@
          Ok(translated)
      }
-
+ 
 +    fn without_neoforge_attributes(&self, pinned: i32, payload: Vec<u8>) -> Vec<u8> {
 +        let Some(ids) = self.version.ids() else {
 +            return payload;
@@ -7893,8 +8888,8 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.writing();
          let mut r = Reader::new(body);
          let id = r.varint()?;
-@@ -240,10 +370,16 @@
-
+@@ -240,10 +380,16 @@
+ 
      /// A packet the translation made that Horizon reads next, already in the pinned version's numbering.
      pub fn next_incoming(&self) -> Option<(i32, Vec<u8>)> {
 +        self.ordered().next_incoming()
@@ -7909,8 +8904,8 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +    fn take_outgoing_ordered(&self) -> Vec<Vec<u8>> {
          std::mem::take(&mut *self.outgoing.lock().unwrap())
      }
-
-@@ -545,3 +681,90 @@
+ 
+@@ -545,3 +691,90 @@
          assert_eq!(sent, vec![49, 7]);
      }
  }
@@ -8633,12 +9628,12 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +    let id = reader.varint()?;
 +    Ok((id, reader.position()))
 +}
-
+ 
  mod memory;
  pub use memory::Pipe;
 @@ -100,6 +108,12 @@
  }
-
+ 
  pub struct ConnReader {
 +    /// A rejected reconstructed packet permanently invalidates this reader.
 +    reassembly_failed: bool,
@@ -8666,14 +9661,14 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        self.stream.shutdown();
      }
  }
-
+ 
  pub struct ConnWriter {
 +    terminal: Arc<AtomicBool>,
 +    detached_closer: Option<Closer>,
      memory: bool,
      stream: Stream,
      encrypt: Option<Cfb8>,
-@@ -135,6 +156,85 @@
+@@ -135,6 +156,178 @@
      /// Set on a server for a client of an older release: what is sent is renumbered.
      older_client: Option<Arc<crate::adapter::ClientSession>>,
  }
@@ -8690,6 +9685,12 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +    adapter: Arc<crate::adapter::Session>,
 +    generation: u64,
 +}
++#[derive(Clone)]
++pub struct PlayFence {
++    adapter: Arc<crate::adapter::Session>,
++    generation: u64,
++    configuration_ack: bool,
++}
 +impl ConfigurationFence {
 +    /// Whether this exact physical adapter is still in the SAME ordered protocol
 +    /// 767 configuration incarnation: both phases Configuration, no transition
@@ -8701,6 +9702,22 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        }
 +        let order = self.adapter.ordered();
 +        order.configuration() && order.generation() == self.generation
++    }
++}
++impl PlayFence {
++    pub fn is_current(&self) -> bool {
++        if !self.adapter.configuration_is_ordered() {
++            return false;
++        }
++        let order = self.adapter.ordered();
++        (if self.configuration_ack {
++            order.play_to_configuration()
++        } else {
++            order.play()
++        }) && order.generation() == self.generation
++    }
++    pub fn is_configuration_ack_transition(&self) -> bool {
++        self.configuration_ack
 +    }
 +}
 +impl ConfigurationOrder {
@@ -8718,12 +9735,66 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +            return Ok(None);
 +        };
 +        let order = adapter.ordered();
-+        if self.terminal.load(Ordering::Acquire) || !order.configuration() {
++        if self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed configuration order"));
++        }
++        if order.play() {
++            return Ok(None);
++        }
++        if !order.configuration() {
 +            return Err(Error::new("configuration admission outside its epoch"));
 +        }
 +        Ok(Some(ConfigurationFence {
 +            adapter: adapter.clone(),
 +            generation: order.generation(),
++        }))
++    }
++
++    /// Capture a play-phase incarnation for generic prepared jobs and batches.
++    pub fn capture_play(&self) -> Result<Option<PlayFence>> {
++        if self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed play order"));
++        }
++        let Some(adapter) = self
++            .adapter
++            .as_ref()
++            .filter(|a| a.configuration_is_ordered())
++        else {
++            return Ok(None);
++        };
++        let order = adapter.ordered();
++        if self.terminal.load(Ordering::Acquire) || !order.play() {
++            return Err(Error::new("play admission outside its epoch"));
++        }
++        Ok(Some(PlayFence {
++            adapter: adapter.clone(),
++            generation: order.generation(),
++            configuration_ack: false,
++        }))
++    }
++
++    /// Capture the one play-to-configuration acknowledgement packet after the
++    /// server's StartConfiguration changed only the reader phase. Ordinary play
++    /// work cannot use this transitional capability.
++    pub fn capture_play_transition(&self) -> Result<Option<PlayFence>> {
++        if self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed play order"));
++        }
++        let Some(adapter) = self
++            .adapter
++            .as_ref()
++            .filter(|a| a.configuration_is_ordered())
++        else {
++            return Ok(None);
++        };
++        let order = adapter.ordered();
++        if self.terminal.load(Ordering::Acquire) || !order.play_to_configuration() {
++            return Err(Error::new("play transition admission outside its epoch"));
++        }
++        Ok(Some(PlayFence {
++            adapter: adapter.clone(),
++            generation: order.generation(),
++            configuration_ack: true,
 +        }))
 +    }
 +}
@@ -8748,6 +9819,23 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        }
 +        Ok(fence.clone())
 +    }
++
++    pub fn admit_play(&self, fence: &PlayFence) -> Result<PlayFence> {
++        if self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed play order"));
++        }
++        let adapter = self
++            .adapter
++            .as_ref()
++            .ok_or_else(|| Error::new("missing play adapter"))?;
++        if !Arc::ptr_eq(adapter, &fence.adapter) {
++            return Err(Error::new("play fence from another connection"));
++        }
++        if !fence.is_current() || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("stale play epoch fence"));
++        }
++        Ok(fence.clone())
++    }
 +}
 +/// A mapped original plus its exact physical adapter and phase incarnation.
 +/// The bytes cannot be extracted and accidentally passed through translation twice.
@@ -8759,7 +9847,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
  /// `InetAddress.getByName` under Java's default `java.net.preferIPv6Addresses=false`: IPv4
  /// addresses first, whatever order the system resolver gives (macOS lists IPv6 first). Vanilla
  /// connects to that first address only; the rest stay here as fallbacks.
-@@ -278,10 +378,15 @@
+@@ -278,10 +471,15 @@
      }
      fn over(stream: Stream) -> Result<Self> {
          let counters = Arc::new(Counters::default());
@@ -8775,7 +9863,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  memory,
                  stream,
                  buffer: Vec::new(),
-@@ -295,6 +400,8 @@
+@@ -295,6 +493,8 @@
                  older_client: None,
              },
              writer: ConnWriter {
@@ -8784,7 +9872,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  memory,
                  stream: write,
                  encrypt: None,
-@@ -359,7 +466,14 @@
+@@ -359,7 +559,14 @@
      /// goes in through [`ConnReader::read_from`]; [`ConnWriter::frame_into`]
      /// makes what is to be sent. Their own reads and writes fail from now on.
      pub fn detach(mut self) -> (Socket, ConnReader, ConnWriter) {
@@ -8800,7 +9888,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
              Stream::Tcp(s) => Socket::Tcp(s),
              Stream::Memory(p) => Socket::Memory(p),
-@@ -394,17 +508,169 @@
+@@ -394,17 +601,169 @@
      }
      /// Read exactly `len` bytes as they are, with no framing.
      pub fn read_raw(&mut self, len: usize) -> Result<Vec<u8>> {
@@ -8854,7 +9942,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      pub fn is_memory(&self) -> bool {
          self.memory
      }
-
+ 
 +    /// Terminally close this reader's physical connection and discard buffered
 +    /// packets. A configuration failure must not leave old bytes reusable even
 +    /// when its queued writer has already been removed. Detached halves retain
@@ -8970,7 +10058,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if let Some(packet) = self.adapter.as_ref().and_then(|a| a.next_incoming()) {
              return Ok(packet);
          }
-@@ -416,7 +682,15 @@
+@@ -416,7 +775,15 @@
              return Ok(packet);
          }
          loop {
@@ -8987,7 +10075,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  Next::Packet((id, payload)) if self.older_client.is_some() => {
                      let client = self.older_client.as_ref().expect("checked");
                      if let Some(packet) = client.serverbound(id, payload)? {
-@@ -426,10 +700,14 @@
+@@ -426,10 +793,14 @@
                  Next::Packet(packet) => match &self.adapter {
                      None => return Ok(packet),
                      Some(a) => {
@@ -9004,7 +10092,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                              return Ok(packet);
                          }
                      }
-@@ -443,6 +721,10 @@
+@@ -443,6 +814,10 @@
      /// more: for a detached reader, after [`Self::read_from`]. Only an older
      /// client's renumbering applies (a server's connection has no other).
      pub fn buffered(&mut self) -> Result<Option<(i32, Vec<u8>)>> {
@@ -9015,7 +10103,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if let Some(packet) = self
              .older_client
              .as_ref()
-@@ -451,6 +733,7 @@
+@@ -451,6 +826,7 @@
              return Ok(Some(packet));
          }
          loop {
@@ -9023,7 +10111,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              match self.next()? {
                  Next::Packet((id, payload)) if self.older_client.is_some() => {
                      let client = self.older_client.as_ref().expect("checked");
-@@ -468,6 +751,14 @@
+@@ -468,6 +844,14 @@
      /// buffer: the bytes read, 0 at the end of the stream, or its error
      /// (`WouldBlock` when nothing waits).
      pub fn read_from(&mut self, source: &mut impl Read) -> std::io::Result<usize> {
@@ -9038,7 +10126,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let wanted = match self.next_header() {
              Ok(Some((prefix, len))) => prefix + len,
              _ => 0,
-@@ -514,14 +805,11 @@
+@@ -514,14 +898,11 @@
                  if body.is_empty() {
                      return Ok(None);
                  }
@@ -9056,7 +10144,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  body.drain(..at);
                  Ok(Some((id, body)))
              }
-@@ -530,6 +818,16 @@
+@@ -530,6 +911,16 @@
      /// Read once from the stream into the buffer, with room for at least
      /// `frame` bytes of unconsumed data (a whole frame, once its length is known).
      fn fill(&mut self, frame: usize) -> Result<()> {
@@ -9073,7 +10161,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let mut stream = std::mem::replace(&mut self.stream, Stream::Detached);
          let read = self.fill_from(&mut stream, frame);
          self.stream = stream;
-@@ -581,7 +879,29 @@
+@@ -581,7 +972,29 @@
      }
      /// A [`Closer`] for this connection.
      pub fn closer(&self) -> Result<Closer> {
@@ -9104,7 +10192,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      }
      pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
          Ok(self.stream.set_read_timeout(timeout)?)
-@@ -615,6 +935,9 @@
+@@ -615,6 +1028,9 @@
      /// Remove this exact writer, leaving an explicitly disconnected placeholder.
      pub fn take(&mut self) -> Self {
          let placeholder = Self {
@@ -9114,8 +10202,8 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              memory: self.memory,
              stream: Stream::Detached,
              encrypt: None,
-@@ -628,7 +951,13 @@
-
+@@ -628,7 +1044,13 @@
+ 
      /// An independent shutdown handle for this writer.
      pub fn closer(&self) -> Result<Closer> {
 -        Ok(Closer(self.stream.try_clone()?))
@@ -9129,7 +10217,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      }
      /// Encode frame contents for this transport. Memory packets bypass network
      /// compression and its size limits; use this before `frame_into` when detached.
-@@ -671,6 +1000,9 @@
+@@ -671,6 +1093,9 @@
      /// Write bytes as they are, with no framing: the legacy server list ping
      /// (`LegacyServerPinger`) is not a framed protocol.
      pub fn write_raw(&mut self, data: &[u8]) -> Result<()> {
@@ -9139,7 +10227,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          self.stream.write_all(data)?;
          self.stream.flush()?;
          Ok(())
-@@ -697,8 +1029,195 @@
+@@ -697,8 +1122,305 @@
      pub fn for_client_is_plain(&self) -> bool {
          self.older_client.is_none()
      }
@@ -9277,6 +10365,79 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +    }
 +    /// One admitted batch, one adapter transaction through actual write_all completion.
 +    /// Cancellation never needs this mutex, so it can unblock a stalled socket write.
++    pub fn send_configuration_packet(
++        &mut self,
++        body: &[u8],
++        fence: Option<ConfigurationFence>,
++    ) -> Result<()> {
++        let Some(fence) = fence else {
++            if self
++                .adapter
++                .as_ref()
++                .is_some_and(|adapter| adapter.configuration_is_ordered())
++            {
++                return Err(Error::new("unfenced configuration packet"));
++            }
++            return self.send(body);
++        };
++        let session = self
++            .adapter
++            .clone()
++            .ok_or_else(|| Error::new("missing configuration adapter"))?;
++        let order = session.ordered();
++        if !Arc::ptr_eq(&session, &fence.adapter)
++            || !order.configuration()
++            || order.generation() != fence.generation
++            || self.terminal.load(Ordering::Acquire)
++        {
++            return Err(Error::new("stale prepared configuration packet"));
++        }
++        if let Some(mapped) = order.serverbound(body)? {
++            self.send_contents(&self.contents(&mapped)?)?;
++        }
++        for generated in order.take_outgoing() {
++            self.send_contents(&self.contents(&generated)?)?;
++        }
++        Ok(())
++    }
++
++    /// One game-thread play packet under its captured phase incarnation. A
++    /// ConfigurationAcknowledged is allowed here as the single phase transition;
++    /// later queued packets retain the old fence and fail in the successor phase.
++    pub fn send_play_packet(&mut self, body: &[u8], fence: PlayFence) -> Result<()> {
++        let session = self
++            .adapter
++            .clone()
++            .ok_or_else(|| Error::new("missing play adapter"))?;
++        let order = session.ordered();
++        let is_ack = packet_id(body).ok().is_some_and(|(id, at)| {
++            matches!(
++                crate::packets::play::Serverbound::decode(id, &body[at..]),
++                Ok(crate::packets::play::Serverbound::ConfigurationAcknowledged(_))
++            )
++        });
++        let phase_current = if fence.is_configuration_ack_transition() {
++            order.play_to_configuration() && is_ack
++        } else {
++            order.play()
++        };
++        if !Arc::ptr_eq(&session, &fence.adapter)
++            || !session.configuration_is_ordered()
++            || !phase_current
++            || order.generation() != fence.generation
++            || self.terminal.load(Ordering::Acquire)
++        {
++            return Err(Error::new("stale prepared play packet"));
++        }
++        if let Some(mapped) = order.serverbound(body)? {
++            self.send_contents(&self.contents(&mapped)?)?;
++        }
++        for generated in order.take_outgoing() {
++            self.send_contents(&self.contents(&generated)?)?;
++        }
++        Ok(())
++    }
++
 +    pub fn send_configuration_batch(
 +        &mut self,
 +        bodies: &[Vec<u8>],
@@ -9327,6 +10488,43 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        Ok(())
 +    }
 +
++    /// Write a complete play batch under its captured phase fence. Translation,
++    /// adapter-generated packets and socket writes share one SessionOrder
++    /// transaction, so no phase change or original interleaves the batch.
++    pub fn send_play_batch(&mut self, bodies: &[Vec<u8>], fence: PlayFence) -> Result<()> {
++        let session = self
++            .adapter
++            .clone()
++            .ok_or_else(|| Error::new("missing play adapter"))?;
++        let order = session.ordered();
++        if !Arc::ptr_eq(&session, &fence.adapter)
++            || !session.configuration_is_ordered()
++            || !order.play()
++            || order.generation() != fence.generation
++            || self.terminal.load(Ordering::Acquire)
++        {
++            return Err(Error::new("stale prepared play batch"));
++        }
++        for body in bodies {
++            let (id, at) = packet_id(body)?;
++            if matches!(
++                crate::packets::play::Serverbound::decode(id, &body[at..])?,
++                crate::packets::play::Serverbound::ConfigurationAcknowledged(_)
++            ) {
++                return Err(Error::new("play batch cannot change phase"));
++            }
++        }
++        for body in bodies {
++            if let Some(body) = order.serverbound(body)? {
++                self.send_contents(&self.contents(&body)?)?;
++            }
++            for body in order.take_outgoing() {
++                self.send_contents(&self.contents(&body)?)?;
++            }
++        }
++        Ok(())
++    }
++
      /// Send one packet body (VarInt id + payload).
      pub fn send(&mut self, body: &[u8]) -> Result<()> {
 +        if self.terminal.load(Ordering::Acquire) {
@@ -9335,7 +10533,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if self.older_client.is_some() {
              for body in self.for_client(body)? {
                  self.send_contents(&self.contents(&body)?)?;
-@@ -706,6 +1225,19 @@
+@@ -706,6 +1428,19 @@
              return Ok(());
          }
          if let Some(a) = self.adapter.clone() {
@@ -9355,7 +10553,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              if let Some(body) = a.serverbound(body)? {
                  self.send_contents(&self.contents(&body)?)?;
              }
-@@ -718,6 +1250,9 @@
+@@ -718,6 +1453,9 @@
      }
      /// Send a frame whose contents [`Self::contents`] made for this transport.
      pub fn send_contents(&mut self, contents: &[u8]) -> Result<()> {
@@ -9365,7 +10563,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let mut framed = Vec::with_capacity(contents.len() + 3);
          self.frame_into(contents, &mut framed);
          self.stream.write_all(&framed)?;
-@@ -786,6 +1321,10 @@
+@@ -786,6 +1524,10 @@
              .fetch_add((out.len() - at) as i64, Ordering::Relaxed);
      }
      pub fn shutdown(&self) {
@@ -9376,8 +10574,8 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          self.stream.shutdown();
      }
  }
-@@ -818,6 +1357,8 @@
-
+@@ -818,6 +1560,8 @@
+ 
      fn writer(encrypted: bool) -> ConnWriter {
          ConnWriter {
 +            terminal: Arc::new(AtomicBool::new(false)),
@@ -9385,7 +10583,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              memory: false,
              stream: Stream::Detached,
              encrypt: encrypted.then(|| Cfb8::new(&[7; 16], &[9; 16])),
-@@ -1315,3 +1856,947 @@
+@@ -1315,3 +2059,947 @@
          assert!(Connection::from_stream(stream).is_ok());
      }
  }

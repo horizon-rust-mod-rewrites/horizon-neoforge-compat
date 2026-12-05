@@ -109,6 +109,7 @@ impl Bridge for CompatBridge {
 #[cfg(test)]
 pub struct TestPlayFactory {
     pub pack_sha256: [u8; 32],
+    pub split_direction: Option<Direction>,
 }
 #[cfg(test)]
 impl Factory for TestPlayFactory {
@@ -116,15 +117,32 @@ impl Factory for TestPlayFactory {
         if self.pack_sha256 == [0; 32] || inventory != self.pack_sha256 {
             return Err(Failure("inventory_mismatch"));
         }
+        let split = self.split_direction;
+        let registrations = split.map_or_else(Vec::new, |direction| {
+            vec![Registration {
+                phase: Phase::Configuration,
+                id: Id::parse(SPLIT_CHANNEL).expect("constant split id"),
+                version: "1".into(),
+                direction,
+                optional: true,
+                max_body: MAX_BODY,
+                receive: Some(validate_split_body),
+                validate_send: Some(validate_split_body),
+            }]
+        });
         let loader =
-            Loader::new_test_profile_stock_configuration("1.21.1", 767, "21.1.248", Vec::new())
+            Loader::new_test_profile_stock_configuration("1.21.1", 767, "21.1.248", registrations)
                 .map_err(|_| Failure("invalid_compatibility_registrations"))?;
         Ok(Box::new(TestPlayBridge {
-            inner: CompatBridge(Some(loader), None),
+            inner: CompatBridge(Some(loader), split),
             plug: None,
             activated: None,
         }))
     }
+}
+#[cfg(test)]
+fn validate_split_body(_: &[u8]) -> horizon_neoforge_compat::Result<()> {
+    Ok(())
 }
 /// Delegates everything to [`CompatBridge`] except the finish. With a plug
 /// (GOAL.md steps 4-5), a successful finish also activates the mod's plug
@@ -572,6 +590,9 @@ impl SplitHandler for CompatSplitHandler {
     fn splitter(&self) -> Option<Box<dyn Splitting>> {
         Some(Box::new(CompatSplitter))
     }
+    fn play_splitter(&self) -> Option<Box<dyn Splitting>> {
+        Some(Box::new(CompatPlaySplitter))
+    }
 }
 struct CompatReassembly(Reassembler);
 impl Reassembly for CompatReassembly {
@@ -599,6 +620,18 @@ impl Splitting for CompatSplitter {
     fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
         let splitter =
             OutboundSplitter::new(Flow::Serverbound, ConnectionProtocol::Configuration, MAX_BODY)
+                .map_err(|e| e.to_string())?;
+        match splitter.encode(original).map_err(|e| e.to_string())? {
+            OutboundPacket::Split(parts) => Ok(parts),
+            OutboundPacket::Unsplit(_) => Err("original_fits_unsplit".into()),
+        }
+    }
+}
+struct CompatPlaySplitter;
+impl Splitting for CompatPlaySplitter {
+    fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
+        let splitter =
+            OutboundSplitter::new(Flow::Serverbound, ConnectionProtocol::Play, MAX_BODY)
                 .map_err(|e| e.to_string())?;
         match splitter.encode(original).map_err(|e| e.to_string())? {
             OutboundPacket::Split(parts) => Ok(parts),
