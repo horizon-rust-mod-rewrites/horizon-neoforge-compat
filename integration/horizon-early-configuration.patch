@@ -8168,8 +8168,8 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        return false;
 +    };
 +    matches!(
-+        crate::horizon_protocol::packets::play::Serverbound::decode(id, packet.rest()),
-+        Ok(crate::horizon_protocol::packets::play::Serverbound::ConfigurationAcknowledged(_))
++        horizon_protocol::packets::play::Serverbound::decode(id, packet.rest()),
++        Ok(horizon_protocol::packets::play::Serverbound::ConfigurationAcknowledged(_))
 +    )
 +}
  
