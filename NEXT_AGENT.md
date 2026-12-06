@@ -1,3 +1,16 @@
+# Target modpack scope — prioritize docs/MODPACK_PROTOCOL_AUDIT.md (documentation only; no points)
+
+Work only on the protocols and compatibility features required by the target
+128-mod pack (`docs/MODPACK_PROTOCOL_AUDIT.md`): play-phase
+`CustomPacketPayload` transport/split routing (Steps 9–12), stock NeoForge
+21.1.248 configuration tasks (Steps 14–18), bidirectional semantic content
+compatibility (Steps 19–24), and the launcher/join/adapter API (Steps 25–30).
+Start individual mod rewrites as separate projects once the plug/join path is
+ready. Defer everything not required by these mods until after the user can play
+on the server. Step 9 stays the current code step. **34/100; CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # GOAL.md now says who may run a step (documentation only; no points)
 
 Strong and alone: the connection steps, one agent. Parallel on other

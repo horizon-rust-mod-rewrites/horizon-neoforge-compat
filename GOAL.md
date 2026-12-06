@@ -36,6 +36,15 @@ is not shipped, and it is not put on a real server.
 
 ## Work in this order
 
+**Target modpack scope (`docs/MODPACK_PROTOCOL_AUDIT.md`).** Prioritize only the
+protocols and compatibility features required by the target 128-mod pack
+(play-phase `CustomPacketPayload` transport/split routing, stock NeoForge
+21.1.248 configuration tasks, bidirectional semantic content compatibility, and
+the launcher/join/adapter API). Start individual mod rewrites as separate
+projects once the plug/join path is ready. Defer anything not required by these
+mods (such as mod-specific custom `IConfigurationTask` handlers) until after the
+user can play on the server.
+
 34/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
 Steps 1–6 and 8 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
