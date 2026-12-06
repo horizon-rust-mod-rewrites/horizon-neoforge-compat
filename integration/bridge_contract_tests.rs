@@ -310,6 +310,114 @@ fn companion_split_handler_round_trips_serverbound_originals() {
     assert!(splitter.encode(&[2, 0]).is_err(), "an original that fits is never split");
 }
 
+#[test]
+fn play_split_grant_requires_selected_play_channel_and_not_configuration_alone() {
+    use horizon_neoforge_compat::{
+        codec::{Id, Phase},
+        modded::{ConnectionProtocol, ModdedSetup, NetworkChannel},
+        negotiation::{Direction, Registration},
+    };
+    use std::collections::BTreeMap;
+
+    fn accept(_: &[u8]) -> horizon_neoforge_compat::Result<()> {
+        Ok(())
+    }
+    fn config_only() -> Vec<Registration> {
+        vec![Registration {
+            phase: Phase::Configuration,
+            id: Id::parse("neoforge:split").unwrap(),
+            version: "1".into(),
+            direction: Direction::Bidirectional,
+            optional: true,
+            max_body: 32_767,
+            receive: Some(accept),
+            validate_send: Some(accept),
+        }]
+    }
+    let config_factory = CompatFactory {
+        pack_sha256: [7; 32],
+        registrations: config_only,
+    };
+    let mut bridge = config_factory.create([7; 32]).unwrap();
+    bridge.receive("neoforge:register", &[0]).unwrap();
+    bridge.receive("neoforge:network", &split_setup_body()).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::Bidirectional);
+    assert_eq!(bridge.play_split_grant(), SplitGrant::None);
+
+    fn play_only_clientbound() -> Vec<Registration> {
+        vec![super::split_registration(Phase::Play, Direction::Clientbound)]
+    }
+    fn play_only_serverbound() -> Vec<Registration> {
+        vec![super::split_registration(Phase::Play, Direction::Serverbound)]
+    }
+    fn play_only_bidirectional() -> Vec<Registration> {
+        vec![super::split_registration(Phase::Play, Direction::Bidirectional)]
+    }
+    let id = Id::parse("neoforge:split").unwrap();
+    let channels = BTreeMap::from([(
+        id.clone(),
+        NetworkChannel {
+            id,
+            chosen_version: "1".into(),
+        },
+    )]);
+    let play_setup = ModdedSetup {
+        phases: BTreeMap::from([(ConnectionProtocol::Play, channels)]),
+    }
+    .encode()
+    .unwrap();
+
+    for (registrations, expected) in [
+        (play_only_clientbound as fn() -> Vec<Registration>, SplitGrant::Clientbound),
+        (play_only_serverbound as fn() -> Vec<Registration>, SplitGrant::Serverbound),
+        (play_only_bidirectional as fn() -> Vec<Registration>, SplitGrant::Bidirectional),
+    ] {
+        let factory = CompatFactory {
+            pack_sha256: [7; 32],
+            registrations,
+        };
+        let mut bridge = factory.create([7; 32]).unwrap();
+        assert_eq!(bridge.play_split_grant(), SplitGrant::None);
+        bridge.receive("neoforge:register", &[0]).unwrap();
+        assert_eq!(bridge.play_split_grant(), SplitGrant::None);
+        bridge.receive("neoforge:network", &play_setup).unwrap();
+        assert_eq!(bridge.split_grant(), SplitGrant::None);
+        assert_eq!(bridge.play_split_grant(), expected);
+        bridge.reset();
+        assert_eq!(bridge.play_split_grant(), SplitGrant::None);
+
+        let mut unselected = factory.create([7; 32]).unwrap();
+        unselected.receive("neoforge:register", &[0]).unwrap();
+        unselected.receive("neoforge:network", &[0]).unwrap();
+        assert_eq!(unselected.play_split_grant(), SplitGrant::None);
+    }
+}
+
+#[test]
+fn companion_split_handler_round_trips_serverbound_play_originals() {
+    let handler = super::CompatSplitHandler;
+    let splitter = handler
+        .play_splitter()
+        .expect("serverbound play splitter installed");
+    let mut original = vec![18u8];
+    original.extend((0..40_000u32).map(|i| (i % 251) as u8));
+    let parts = splitter.encode(&original).unwrap();
+    assert!(parts.len() >= 2);
+    assert!(parts.iter().all(|part| part.len() <= MAX_BODY));
+    let mut reassembler = handler.reassembler();
+    let mut restored = None;
+    for part in &parts {
+        assert!(restored.is_none(), "completes only on the last fragment");
+        restored = reassembler.receive(part, 0).unwrap();
+    }
+    assert_eq!(restored, Some(original));
+    assert!(!reassembler.pending());
+    assert!(
+        splitter.encode(&[18, 0]).is_err(),
+        "an original that fits is never split"
+    );
+}
+
 /// GOAL.md step 3: a profile on the companion's test-play factory, with or
 /// without the engine's unit-test-only play opt-in.
 fn test_play_profile(play: bool) -> Profile {
@@ -322,6 +430,7 @@ fn test_play_profile(play: bool) -> Profile {
         Arc::new(super::TestPlayFactory {
             pack_sha256: [7; 32],
             split_direction: None,
+            play_split_direction: None,
         }),
     )
     .unwrap();
@@ -455,6 +564,7 @@ fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
     let factory = super::TestPlayFactory {
         pack_sha256: [7; 32],
         split_direction: None,
+        play_split_direction: None,
     };
     assert_eq!(
         factory.create([8; 32]).err(),
@@ -463,6 +573,7 @@ fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
     let zero = super::TestPlayFactory {
         pack_sha256: [0; 32],
         split_direction: None,
+        play_split_direction: None,
     };
     assert_eq!(
         zero.create([0; 32]).err(),

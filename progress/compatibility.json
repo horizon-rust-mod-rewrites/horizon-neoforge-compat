@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "rubric_version": 1,
-  "updated": "2026-12-04",
+  "updated": "2026-12-06",
   "baseline": {
     "minecraft": "1.21.1",
     "protocol": 767,
@@ -9,9 +9,9 @@
     "horizon": "ae632edf48f6cae3ba52a5c81523ec712488c9cc"
   },
   "last_engine_validation": {
-    "tested_sha": "60749037af53009c8fe5b6b1e8f3f40408860800",
-    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47226488216",
-    "retained_evidence": "integration/hosted-47226488216-job-tail.txt"
+    "tested_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16",
+    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47715098048",
+    "retained_evidence": "integration/hosted-47715098048-full-check.txt"
   },
   "sections": [
     {
@@ -262,9 +262,34 @@
           "id": "owner",
           "title": "Single live ordered connection owner",
           "weight": 4,
-          "status": "in_progress",
+          "status": "complete",
           "acceptance": "One owner serializes both phase transitions, Loader epoch, ingress, preparation, queued writes and close/reset; idle timer cannot race them.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-owner-hosted.md",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            },
+            {
+              "path": "integration/hosted-47715098048-full-check.txt",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            },
+            {
+              "path": "integration/hosted-47715098048-companion-isolated.txt",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            },
+            {
+              "path": "integration/hosted-47715098048-core.txt",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            },
+            {
+              "path": "integration/hosted-47715098048-patch.txt",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            },
+            {
+              "path": "integration/local-negative-play-owner.txt",
+              "checkpoint_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16"
+            }
+          ],
           "depends_on": [
             "adapter-seams",
             "selection"
@@ -274,7 +299,7 @@
           "id": "split-authority",
           "title": "Negotiated bidirectional split authority",
           "weight": 2,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference.",
           "evidence": [],
           "depends_on": [
@@ -285,7 +310,7 @@
           "id": "transport-budgets",
           "title": "Connection-wide bounded admission and idle expiry",
           "weight": 3,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Whole-traffic/pending budgets, idle assembly deadline, fallible whole-batch atomic admission and serialized output are enforced by real owner.",
           "evidence": [],
           "depends_on": [
@@ -388,7 +413,7 @@
           "id": "host-flags",
           "title": "Host-owned implemented-feature inventory",
           "weight": 3,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence.",
           "evidence": [],
           "depends_on": [
@@ -440,7 +465,7 @@
           "id": "content-transaction",
           "title": "Real host inventory and atomic publication",
           "weight": 4,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Define supported content inventory and implement transactional both-way semantic validation/publication across real host packet paths, with rollback/refusal.",
           "evidence": [],
           "depends_on": [

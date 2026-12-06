@@ -152,14 +152,21 @@ def main():
                     'owner_splits_negotiated_serverbound_play_reply_as_one_batch',
                     'owner_play_split_both_directions_cross_tcp_compression_encryption_matrix',
                     'owner_generic_play_jobs_are_phase_fenced_and_accounted_on_tcp_matrix',
+                    'owner_play_split_refuses_wrong_phase_direction_recursive_and_phase_change',
+                    'owner_play_split_idle_deadline_and_reconfiguration_reset',
                 ):
                     self.assertIn(f'fn {name}()', owner_tests)
                 self.assertIn('fn play_splitter(&self)', early)
+                self.assertIn('fn play_split_grant(&self)', early)
                 self.assertIn('prepare_play_outbound', owner_src)
+                self.assertIn('serverbound_id(State::Play, sb::CUSTOM_PAYLOAD)', owner_src)
                 self.assertIn('verify_fragments(&original, &fragments)', owner_src)
+                self.assertIn('decode_reassembled_play', net)
+                self.assertIn('incomplete_split_at_reconfiguration', net)
                 self.assertIn('.prepare_play_batch(bodies, fence)', net)
                 self.assertIn('.send_prepared_batch(prepared)', net)
                 self.assertIn('pub(crate) fn prepare_packet(', writer_src)
+                self.assertIn('capture_configuration_transition', writer_src)
                 self.assertIn('configuration_order.capture_play()', writer_src)
                 self.assertIn('preframed contents bypass ordered adapter routing', writer_src)
                 self.assertIn('ledger.charge_play(1, bytes)', writer_src)

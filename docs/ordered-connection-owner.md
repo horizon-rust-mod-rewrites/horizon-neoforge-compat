@@ -1,3 +1,17 @@
+# Owner complete — play-phase split, fences, accounting and generic prepared jobs verified (hosted validation PASSED; 4 points, 34/100 → 38/100)
+
+Commit `732425a1b823cbb77cf732af766f08cfe32a8c16` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`) closes the `owner` criterion on hosted run [`47715098048`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47715098048) (`companion-preflight` 18s + `full-integration` 15m14s; verified artifact ZIP SHA-256 `sha256:7fc10ce6d1827d890488db86148c45a24d2807b7ad471814ac88b3c7d099016f`). See [docs/validation-owner-hosted.md](validation-owner-hosted.md) and `integration/hosted-47715098048-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, plus `integration/local-negative-play-owner.txt`.
+
+Key play-phase guarantees completed alongside configuration ownership:
+- `OutboundSplitter::new` accepts `ConnectionProtocol::Configuration | ConnectionProtocol::Play`; `CompatBridge` and `OrderedOwner` separate configuration vs play split grants (`Bridge::play_split_grant`, captured before `Endpoint::finish()` poisons the epoch).
+- `ConfigurationFence::finish_configuration` + `capture_configuration_transition` fence `FinishConfiguration`, and both `FinishConfiguration` and `ConfigurationAcknowledged` await `QueuedWriter::barrier()` before phase-switching.
+- Inbound play `neoforge:split` decodes via `ConnReader::decode_reassembled_play` (protocol-767 play adapter translation once; rejects `StartConfiguration`, `BundleDelimiter`, and recursive `neoforge:split` before adaptation), with RAII `PlaySplitGuard` close, 100 ms split idle wakes only while pending, `StartConfiguration` incomplete-split refusal (`incomplete_split_at_reconfiguration`), and reconfiguration grant reset.
+- Outbound play split encodes wire ID 18 via `ServerVersion::V1_21_1.serverbound_id(State::Play, CUSTOM_PAYLOAD)`, verifies fragments, and charges/queues atomically; writer failures latch `ConnectionLedger::fail()`.
+
+**38/100; CANNOT JOIN.** Both production finish refusals and default split/flag opt-outs remain; next runtime gate is `GOAL.md` Step 10 (`split-authority`), with `split-authority`, `transport-budgets`, `host-flags`, and `content-transaction` now unblocked (`not_started`).
+
+--- Prior checkpoint follows ---
+
 # Owner increment — idle deadline is absolute on the actual route (hosted validation PASSED; no points)
 
 Continues code de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (hosted run

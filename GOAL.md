@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **34/100. CANNOT JOIN.** Step 8 is
-done. Step 9 is in progress.
+join, and it awards no tracker points. **38/100. CANNOT JOIN.** Step 9 is
+done. Step 10 is next.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is postponed, not done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-34/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8 do not mean the rest is close. Do not add another no-point
+38/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6, 8, and 9 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -70,7 +70,7 @@ Hosted GitHub Actions is not a Minecraft server.
 
 **One connection agent.** Steps 9–12, 18, 25, and 26–29 touch the owner, the
 loader, or the Horizon patch. Those are **Alone** and not parallel with each
-other. While step 9 is open, no other agent edits those files.
+other. While step 10 is open, no other agent edits those files.
 
 **Done as local or test-profile work (not tracker-complete):**
 
@@ -91,12 +91,9 @@ other. While step 9 is open, no other agent edits those files.
    implements this. Production finish is step 29.
 8. **`routing` (2).** Done. Hosted run credited the row. **No server.**
    Do not redo it.
-9. **`owner` play half (4).** **Now. No server. Strong. Alone.** Play split
-   both ways, play-phase accounting, generic prepared jobs. Accounting is
-   started, and a play-split patch is on the branch. Neither closes this
-   row: the four new tests have no recorded passing run. Do not credit
-   `owner` from the patch existing.
-10. **`split-authority` (2).** **No server. Strong. Alone.** After 9. Both
+9. **`owner` play half (4).** Done (hosted run 47715098048). **No server.**
+   Do not redo it.
+10. **`split-authority` (2).** **Now. No server. Strong. Alone.** After 9. Both
     directions from the selected setup, including play. Do not infer a grant
     from registration.
 11. **`transport-budgets` (3).** **No server. Strong. Alone.** After 9, not
