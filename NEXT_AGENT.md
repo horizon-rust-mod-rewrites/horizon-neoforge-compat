@@ -1,3 +1,13 @@
+# Modpack audit corrected (documentation only; no points)
+
+`docs/MODPACK_PROTOCOL_AUDIT.md` no longer treats `neoforge:split` as
+optional, no longer starts mod rewrites at join, and no longer counts
+Sinytra/Fabric payloads or Simple Voice Chat UDP as this plug. Step 13 is
+postponed, not done. The play-split patch is not a closed step 9: no
+recorded pass of its four tests. **34/100; CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Target modpack scope — prioritize docs/MODPACK_PROTOCOL_AUDIT.md (documentation only; no points)
 
 Work only on the protocols and compatibility features required by the target

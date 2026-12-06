@@ -36,14 +36,15 @@ is not shipped, and it is not put on a real server.
 
 ## Work in this order
 
-**Target modpack scope (`docs/MODPACK_PROTOCOL_AUDIT.md`).** Prioritize only the
-protocols and compatibility features required by the target 128-mod pack
-(play-phase `CustomPacketPayload` transport/split routing, stock NeoForge
-21.1.248 configuration tasks, bidirectional semantic content compatibility, and
-the launcher/join/adapter API). Start individual mod rewrites as separate
-projects once the plug/join path is ready. Defer anything not required by these
-mods (such as mod-specific custom `IConfigurationTask` handlers) until after the
-user can play on the server.
+**Target modpack scope (`docs/MODPACK_PROTOCOL_AUDIT.md`).** Prioritize the
+protocols that pack needs: play-phase custom payloads **and split** (steps
+9–12), stock configuration tasks (14–18), blocks/items/entities/recipes
+(19–24), then launcher and join (25–30). Do not start Create, Sable, or any
+other mod rewrite from this repo. Content mods wait until 19–24 exist.
+`neoforge:split` stays in steps 9–12 even though no mod names that channel.
+Step 13 (Java split) is postponed, not done. Fabric payloads through Sinytra
+and Simple Voice Chat's UDP voice path are outside this plug. Defer only
+custom `IConfigurationTask` handlers.
 
 34/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
 Steps 1–6 and 8 do not mean the rest is close. Do not add another no-point
@@ -92,7 +93,9 @@ other. While step 9 is open, no other agent edits those files.
    Do not redo it.
 9. **`owner` play half (4).** **Now. No server. Strong. Alone.** Play split
    both ways, play-phase accounting, generic prepared jobs. Accounting is
-   started. Configuration-only proof does not close this row.
+   started, and a play-split patch is on the branch. Neither closes this
+   row: the four new tests have no recorded passing run. Do not credit
+   `owner` from the patch existing.
 10. **`split-authority` (2).** **No server. Strong. Alone.** After 9. Both
     directions from the selected setup, including play. Do not infer a grant
     from registration.
