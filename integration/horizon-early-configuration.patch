@@ -3257,7 +3257,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,4834 @@
+@@ -0,0 +1,4837 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -6799,6 +6799,7 @@ new file mode 100644
 +        /// tests/loopback), returning its result and the events it published.
 +        fn client_join(profile: &Profile, addr: &str) -> (Result<Reason, Reason>, Vec<Event>) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
++            use crate::net::early_configuration::SplitGrant;
 +            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
 +            std::fs::write(root.join("items.json"), "{}").unwrap();
@@ -6853,6 +6854,7 @@ new file mode 100644
 +            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
 +        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
++            use crate::net::early_configuration::SplitGrant;
 +            let root = std::env::temp_dir().join(format!("horizon-play-split-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
 +            std::fs::write(root.join("items.json"), "{}").unwrap();
@@ -7077,7 +7079,7 @@ new file mode 100644
 +        #[test]
 +        fn owner_generic_play_jobs_are_phase_fenced_and_accounted_on_tcp_matrix() {
 +            use ordered_owner::ConnectionLedger;
-+            use super::early_configuration::ConnectionLimits;
++            use crate::net::early_configuration::ConnectionLimits;
 +            for wire in TCP_MATRIX {
 +                let (_reader, writer, mut peer) = ordered_play_pair_over(wire);
 +                let ledger = ConnectionLedger::new(ConnectionLimits::default());
@@ -7803,6 +7805,7 @@ new file mode 100644
 +            Option<String>,
 +        ) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
++            use crate::net::early_configuration::SplitGrant;
 +            let root = std::env::temp_dir().join(format!("horizon-test-world-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
 +            std::fs::write(root.join("items.json"), "{}").unwrap();
