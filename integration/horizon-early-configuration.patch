@@ -6617,7 +6617,7 @@ new file mode 100644
 +            )))
 +            .ok()?;
 +            let mut reassembler = Reassembler::new();
-+            let base = Instant::now();
++            let base = std::time::Instant::now();
 +            let mut originals = Vec::new();
 +            loop {
 +                let (wire, body) = peer.recv().ok()?;
@@ -6644,9 +6644,10 @@ new file mode 100644
 +            }
 +            assert_eq!(originals.len(), 1);
 +            let original = &originals[0];
-+            let (id, at) = packet_id(original).unwrap();
++            let mut packet = horizon_protocol::buf::Reader::new(original);
++            let id = packet.varint().unwrap();
 +            let play::Serverbound::CustomPayload(payload) =
-+                play::Serverbound::decode(id, &original[at..]).unwrap()
++                play::Serverbound::decode(id, packet.rest()).unwrap()
 +            else {
 +                panic!("reassembled original is not a play payload")
 +            };
@@ -6852,7 +6853,6 @@ new file mode 100644
 +            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
 +        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
-+            use ordered_owner::{ConnectionLedger, SplitGrant};
 +            let root = std::env::temp_dir().join(format!("horizon-play-split-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
 +            std::fs::write(root.join("items.json"), "{}").unwrap();
@@ -7049,8 +7049,10 @@ new file mode 100644
 +                let profile = split_play_profile(seen.clone(), 0);
 +                let (result, log, _) =
 +                    configured_split_join_over(wire, &profile, clientbound_split_play);
-+                let reason = result.unwrap_err();
-+                assert!(reason.text.contains("scripted stock peer done"), "{reason}");
++                let Err(reason) = result else {
++                    panic!("expected scripted stock peer done");
++                };
++                assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
 +                assert_eq!(*seen.lock().unwrap(), vec![vec![0x31; 70_000]], "{wire:?}");
 +                assert!(log.finish_acknowledged && log.play_keepalive_answered, "{wire:?}");
 +                assert!(log.play_payloads.is_empty(), "{wire:?}: no fragment reply");
@@ -7059,8 +7061,10 @@ new file mode 100644
 +                let profile = split_play_profile(seen.clone(), 70_000);
 +                let (result, log, _) =
 +                    configured_split_join_over(wire, &profile, serverbound_split_play);
-+                let reason = result.unwrap_err();
-+                assert!(reason.text.contains("scripted stock peer done"), "{reason}");
++                let Err(reason) = result else {
++                    panic!("expected scripted stock peer done");
++                };
++                assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
 +                assert_eq!(*seen.lock().unwrap(), vec![vec![7]], "{wire:?}");
 +                assert!(log.finish_acknowledged && log.play_keepalive_answered, "{wire:?}");
 +                assert!(
@@ -7072,7 +7076,8 @@ new file mode 100644
 +
 +        #[test]
 +        fn owner_generic_play_jobs_are_phase_fenced_and_accounted_on_tcp_matrix() {
-+            use ordered_owner::{ConnectionLedger, ConnectionLimits};
++            use ordered_owner::ConnectionLedger;
++            use super::early_configuration::ConnectionLimits;
 +            for wire in TCP_MATRIX {
 +                let (_reader, writer, mut peer) = ordered_play_pair_over(wire);
 +                let ledger = ConnectionLedger::new(ConnectionLimits::default());
@@ -7161,13 +7166,15 @@ new file mode 100644
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::StartConfiguration(Empty)))
 +                .unwrap();
 +            reader.recv().unwrap();
-+            let error = writer
++            let Err(error) = writer
 +                .lock()
 +                .unwrap()
 +                .as_ref()
 +                .unwrap()
 +                .send_prepared_batch(stale)
-+                .unwrap_err();
++            else {
++                panic!("expected stale play epoch fence error");
++            };
 +            assert!(error.to_string().contains("stale play epoch fence"));
 +            peer.reader
 +                .set_read_timeout(Some(Duration::from_millis(100)))
