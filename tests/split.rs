@@ -295,24 +295,41 @@ fn outbound_rejects_empty_truncated_negative_and_overflow_ids_even_unsplit() {
 }
 
 #[test]
-fn outbound_configuration_only_and_invalid_thresholds_refuse() {
+fn outbound_configuration_and_play_only_and_invalid_thresholds_refuse() {
     for flow in [Flow::Clientbound, Flow::Serverbound] {
         for protocol in [
             ConnectionProtocol::Handshaking,
-            ConnectionProtocol::Play,
             ConnectionProtocol::Status,
             ConnectionProtocol::Login,
         ] {
             assert!(OutboundSplitter::new(flow, protocol, 30).is_err());
         }
-        for limit in (0..=26).chain([MAX_PACKET_BYTES + 1, usize::MAX]) {
-            assert!(OutboundSplitter::new(flow, ConnectionProtocol::Configuration, limit).is_err());
+        for protocol in [ConnectionProtocol::Configuration, ConnectionProtocol::Play] {
+            for limit in (0..=26).chain([MAX_PACKET_BYTES + 1, usize::MAX]) {
+                assert!(OutboundSplitter::new(flow, protocol, limit).is_err());
+            }
+            assert!(OutboundSplitter::new(flow, protocol, 27).is_ok());
+            assert!(OutboundSplitter::new(flow, protocol, MAX_PACKET_BYTES).is_ok());
         }
-        assert!(OutboundSplitter::new(flow, ConnectionProtocol::Configuration, 27).is_ok());
-        assert!(
-            OutboundSplitter::new(flow, ConnectionProtocol::Configuration, MAX_PACKET_BYTES)
-                .is_ok()
+    }
+}
+
+#[test]
+fn outbound_play_splits_and_roundtrips_both_directions() {
+    for (flow, threshold) in [
+        (Flow::Clientbound, 1_048_576),
+        (Flow::Serverbound, SERVERBOUND_BODY_BYTES),
+    ] {
+        let encoder = OutboundSplitter::new(flow, ConnectionProtocol::Play, threshold).unwrap();
+        let small = vec![0x12; threshold];
+        assert_eq!(
+            encoder.encode(&small).unwrap(),
+            OutboundPacket::Unsplit(&small)
         );
+        let large = vec![0x34; threshold + 1];
+        let bodies = split_bodies(encoder.encode(&large).unwrap());
+        assert!(bodies.len() >= 2);
+        roundtrip_bodies(&bodies, &large);
     }
 }
 
