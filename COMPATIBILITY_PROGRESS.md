@@ -1,10 +1,10 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 34% (34/100 points).**
+**Evidence-backed checklist completion: 38% (38/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
-Updated: 2026-12-04. Rubric: v1.
+Updated: 2026-12-06. Rubric: v1.
 
 ## What this percentage means
 
@@ -17,8 +17,8 @@ Updated: 2026-12-04. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `60749037af53009c8fe5b6b1e8f3f40408860800`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47226488216); [retained selected-engine evidence](integration/hosted-47226488216-job-tail.txt).
+- Tested source SHA: `732425a1b823cbb77cf732af766f08cfe32a8c16`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47715098048); [retained selected-engine evidence](integration/hosted-47715098048-full-check.txt).
 - See the exact checkpoint evidence for executed suites and counts. Retained bounded log tails are labelled as such, not complete artifacts. Selected engine suites are not all upstream tests; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
@@ -28,7 +28,7 @@ Updated: 2026-12-04. Rubric: v1.
 | --- | ---: | ---: |
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
-| Ordered production transport and split support | 6 / 20 | 30.0% |
+| Ordered production transport and split support | 10 / 20 | 50.0% |
 | Required configuration tasks and host behavior | 2 / 16 | 12.5% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
@@ -64,9 +64,9 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `assembly` — Bounded inbound split primitive | 2 | complete | Fallible bounded reassembly, deadlines and lifecycle tests execute. This is not production ingress. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [src/split.rs](src/split.rs) (checkpoint `fb0294b`) |
 | `splitter` — Bounded outbound split primitive | 2 | complete | Original/envelope limits, capacity and split boundary tests execute. This is not production emission. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [tests/split.rs](tests/split.rs) (checkpoint `fb0294b`) |
 | `adapter-seams` — Actual adapter and TCP split seams | 2 | complete | Actual preparation/decoder and TCP compression/encryption matrix passes without queue/cipher side effects; not a production route. Evidence: [integration/hosted-46087704109-full-check.txt](integration/hosted-46087704109-full-check.txt) (checkpoint `fb0294b`); [docs/horizon-split-outbound-seam.md](docs/horizon-split-outbound-seam.md) (checkpoint `fb0294b`) |
-| `owner` — Single live ordered connection owner | 4 | in progress | One owner serializes both phase transitions, Loader epoch, ingress, preparation, queued writes and close/reset; idle timer cannot race them. Prerequisites: `adapter-seams`, `selection`. No completion evidence yet. |
-| `split-authority` — Negotiated bidirectional split authority | 2 | blocked | Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference. Prerequisites: `owner`. No completion evidence yet. |
-| `transport-budgets` — Connection-wide bounded admission and idle expiry | 3 | blocked | Whole-traffic/pending budgets, idle assembly deadline, fallible whole-batch atomic admission and serialized output are enforced by real owner. Prerequisites: `owner`, `assembly`, `splitter`. No completion evidence yet. |
+| `owner` — Single live ordered connection owner | 4 | complete | One owner serializes both phase transitions, Loader epoch, ingress, preparation, queued writes and close/reset; idle timer cannot race them. Prerequisites: `adapter-seams`, `selection`. Evidence: [docs/validation-owner-hosted.md](docs/validation-owner-hosted.md) (checkpoint `732425a`); [integration/hosted-47715098048-full-check.txt](integration/hosted-47715098048-full-check.txt) (checkpoint `732425a`); [integration/hosted-47715098048-companion-isolated.txt](integration/hosted-47715098048-companion-isolated.txt) (checkpoint `732425a`); [integration/hosted-47715098048-core.txt](integration/hosted-47715098048-core.txt) (checkpoint `732425a`); [integration/hosted-47715098048-patch.txt](integration/hosted-47715098048-patch.txt) (checkpoint `732425a`); [integration/local-negative-play-owner.txt](integration/local-negative-play-owner.txt) (checkpoint `732425a`) |
+| `split-authority` — Negotiated bidirectional split authority | 2 | not started | Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference. Prerequisites: `owner`. No completion evidence yet. |
+| `transport-budgets` — Connection-wide bounded admission and idle expiry | 3 | not started | Whole-traffic/pending budgets, idle assembly deadline, fallible whole-batch atomic admission and serialized output are enforced by real owner. Prerequisites: `owner`, `assembly`, `splitter`. No completion evidence yet. |
 | `transport-runtime` — Production ingress/emission and awaited completion | 3 | blocked | Actual ingress and direct framing route are enabled only with authority; dispatch/write completion is awaited; failures close socket and reset Loader without ack. Prerequisites: `split-authority`, `transport-budgets`. No completion evidence yet. |
 | `java-split` — Java split codec/transport interoperability | 2 | not started | Pinned independent Java split reference and malformed/limit/threshold cases validate both directions against Rust. No completion evidence yet. |
 
@@ -79,7 +79,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `config-files` — Config-file task and enforced host config | 3 | not started | Exact bounded config task codecs/order and actual host enforcement/ack behavior are independently tested, with explicit refusal for unsupported semantics. No completion evidence yet. |
 | `data-maps` — Registry data-map tasks | 3 | not started | Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested. No completion evidence yet. |
 | `enums` — Extensible-enum task | 3 | not started | Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory. No completion evidence yet. |
-| `host-flags` — Host-owned implemented-feature inventory | 3 | blocked | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. No completion evidence yet. |
+| `host-flags` — Host-owned implemented-feature inventory | 3 | not started | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. No completion evidence yet. |
 | `task-order` — Complete task ordering and reconnect lifecycle | 2 | blocked | Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment. Prerequisites: `routing`, `config-files`, `data-maps`, `enums`, `host-flags`, `transport-runtime`. No completion evidence yet. |
 
 ### Atomic bidirectional semantic content compatibility
@@ -87,7 +87,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | ID / deliverable | Points | Status | Acceptance / retained evidence |
 | --- | ---: | --- | --- |
 | `numeric-maps` — Explicit bidirectional numeric-map infrastructure | 2 | complete | Sparse IDs, aliases and atomic map construction tested; not semantic registry publication. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [tests/core.rs](tests/core.rs) (checkpoint `fb0294b`) |
-| `content-transaction` — Real host inventory and atomic publication | 4 | blocked | Define supported content inventory and implement transactional both-way semantic validation/publication across real host packet paths, with rollback/refusal. Prerequisites: `staging`, `numeric-maps`, `owner`. No completion evidence yet. |
+| `content-transaction` — Real host inventory and atomic publication | 4 | not started | Define supported content inventory and implement transactional both-way semantic validation/publication across real host packet paths, with rollback/refusal. Prerequisites: `staging`, `numeric-maps`, `owner`. No completion evidence yet. |
 | `items` — Items and data components | 4 | blocked | Real inbound/outbound item stacks, components and nested content are translated semantically with independent/round-trip tests. Prerequisites: `content-transaction`. No completion evidence yet. |
 | `blocks` — Blocks, states, chunks and palettes | 5 | blocked | Real block/state/chunk/palette paths apply semantic mappings in both directions, including unsupported-content failures. Prerequisites: `content-transaction`. No completion evidence yet. |
 | `entities` — Entities and serializers | 3 | blocked | Real entity types, metadata serializers and payload paths use verified semantic adapters both ways. Prerequisites: `content-transaction`. No completion evidence yet. |
@@ -133,6 +133,8 @@ Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the olde
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-06, rubric v1: `owner` moves to complete after verifying successful exact-source hosted run 47715098048 (`732425a1b823cbb77cf732af766f08cfe32a8c16`, artifact digest verified against GitHub: `sha256:7fc10ce6d1827d890488db86148c45a24d2807b7ad471814ac88b3c7d099016f`). Both jobs and all full-integration suites passed (`30` bridge / `12` early-config / `61` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `23` protocol-framing / `8` command-tree / `4` attribute tests), plus 5 local negative mutations. Unblocks `split-authority`, `transport-budgets`, `host-flags`, and `content-transaction` to `not_started`. **34% → 38% complete.** No production finish gate removed and no Minecraft server started. Next: GOAL step 10 (`split-authority`).
 
 - 2026-12-04, rubric v1: `routing` moves to complete after inspecting successful exact-source hosted run 47226488216 (`60749037af53009c8fe5b6b1e8f3f40408860800`), both jobs and the full engine/TCP step. Retained evidence is an explicitly truncated API log tail, not a verified artifact ZIP. Pinned phase/flow inventory and fail-closed unsupported routing meet the existing row rule. **32% → 34% complete.** No weight/prerequisite change, no production finish unlock and no Minecraft server started. Next: GOAL step 9.
 

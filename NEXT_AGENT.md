@@ -1,3 +1,9 @@
+# GOAL.md step 9 complete — `owner` closed on verified hosted run 47715098048 (34/100 → 38/100; CANNOT JOIN)
+
+Exact tested Commit 1 SHA `732425a1b823cbb77cf732af766f08cfe32a8c16` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`, clean `source-status.txt`) passed hosted `Pinned Horizon full integration` run `47715098048` (`https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47715098048`: `companion-preflight` 18s, `full-integration` 15m14s) and `Compatibility progress metadata` run `47715104146`. The downloaded artifact ZIP SHA-256 matches GitHub's recorded digest (`sha256:7fc10ce6d1827d890488db86148c45a24d2807b7ad471814ac88b3c7d099016f`). Retained `integration/hosted-47715098048-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, `docs/validation-owner-hosted.md`, and 5 local negative mutations in `integration/local-negative-play-owner.txt`: `34` isolated companion / `30` bridge / `12` early configuration / `61` ordered-owner (2 live ignored) / `81` network-filter (3 ignored) / `23` protocol-framing / `8` command-tree / `4` attribute tests passed; 15 patch structure tests passed; core debug/release, strict Clippy, warning-denied rustdoc, fmt, and 41 Python integration tests passed. `owner` (4 points) moves to `complete`, unblocking `split-authority`, `transport-budgets`, `host-flags`, and `content-transaction` to `not_started`. Both production finish refusals and default split/flag opt-outs remain intact; no Minecraft server was started or joined. **38/100; CANNOT JOIN.** Next: `GOAL.md` step 10 (`split-authority`).
+
+--- Prior checkpoint follows ---
+
 # Target modpack scope — prioritize docs/MODPACK_PROTOCOL_AUDIT.md (documentation only; no points)
 
 Work only on the protocols and compatibility features required by the target
