@@ -292,7 +292,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      // PacketBundlePacker.decode / BundlerInfo.startPacketBundling: a delimiter
      // opens a bundle, and the closing one hands every packet between them on
      // together. Vanilla holds at most 4096 sub-packets. While a bundle is open
-@@ -1375,12 +1522,50 @@
+@@ -1375,12 +1522,56 @@
      let mut batch: Option<Vec<Event>> = None;
      let mut batch_left = 0usize;
 +    let play_split_started = std::time::Instant::now();
@@ -341,7 +341,13 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                    }
 +                    continue;
 +                }
-+                Err(error) => return Err(Reason::plain(connection_lost(error, lang))),
++                Err(error) => {
++                    return Err(if explicit.is_some() {
++                        Reason::plain(error.to_string())
++                    } else {
++                        Reason::plain(connection_lost(error, lang))
++                    });
++                }
 +            };
              if id == EXPORT_FENCE && reader.is_memory() && payload.len() == size_of::<u64>() {
                  deliver(
