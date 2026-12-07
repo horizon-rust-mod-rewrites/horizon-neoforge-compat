@@ -1,3 +1,9 @@
+# GOAL.md step 10 complete — `split-authority` closed on verified hosted run 47733949661 (38/100 → 40/100; CANNOT JOIN)
+
+Exact tested Commit 1 SHA `4e314d2903bff96b3590d400722ccac59388b33a` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`, clean `source-status.txt`) passed hosted `Pinned Horizon full integration` run `47733949661` (`https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47733949661`: `companion-preflight` 21s, `full-integration` 13m51s). The downloaded artifact ZIP SHA-256 matches GitHub's recorded digest (`sha256:a6c3838cb4c32a3d0244c39d65fc5f104e5620c45db5fdfb8d9600d2a7f087e7`). Retained `integration/hosted-47733949661-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, `docs/validation-split-authority-hosted.md`, and 6 local negative mutations in `integration/local-negative-split-authority-play.txt`: `36` isolated companion / `32` bridge / `12` early configuration / `64` ordered-owner (2 live ignored) / `81` network-filter (3 ignored) / `23` protocol-framing / `8` command-tree / `4` attribute tests passed; 16 patch structure tests passed; core debug/release (`40` split, `12` negotiation, `12` loader, etc.), strict Clippy, warning-denied rustdoc, fmt, and Python tests passed. `split-authority` (2 points) moves to `complete`; `transport-runtime` stays `blocked` pending `transport-budgets`. Both production finish refusals and default split/flag opt-outs remain intact; no Minecraft server was started or joined. **40/100; CANNOT JOIN.** Next: `GOAL.md` step 11 (`transport-budgets`).
+
+--- Prior checkpoint follows ---
+
 # Audit corrections kept on top of the closed owner row (documentation only; no points)
 
 `docs/MODPACK_PROTOCOL_AUDIT.md` still applies. `neoforge:split` is not

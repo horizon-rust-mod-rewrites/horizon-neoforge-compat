@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "rubric_version": 1,
-  "updated": "2026-12-06",
+  "updated": "2026-12-07",
   "baseline": {
     "minecraft": "1.21.1",
     "protocol": 767,
@@ -9,9 +9,9 @@
     "horizon": "ae632edf48f6cae3ba52a5c81523ec712488c9cc"
   },
   "last_engine_validation": {
-    "tested_sha": "732425a1b823cbb77cf732af766f08cfe32a8c16",
-    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47715098048",
-    "retained_evidence": "integration/hosted-47715098048-full-check.txt"
+    "tested_sha": "4e314d2903bff96b3590d400722ccac59388b33a",
+    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47733949661",
+    "retained_evidence": "integration/hosted-47733949661-full-check.txt"
   },
   "sections": [
     {
@@ -299,9 +299,34 @@
           "id": "split-authority",
           "title": "Negotiated bidirectional split authority",
           "weight": 2,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-split-authority-hosted.md",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            },
+            {
+              "path": "integration/hosted-47733949661-full-check.txt",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            },
+            {
+              "path": "integration/hosted-47733949661-companion-isolated.txt",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            },
+            {
+              "path": "integration/hosted-47733949661-core.txt",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            },
+            {
+              "path": "integration/hosted-47733949661-patch.txt",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            },
+            {
+              "path": "integration/local-negative-split-authority-play.txt",
+              "checkpoint_sha": "4e314d2903bff96b3590d400722ccac59388b33a"
+            }
+          ],
           "depends_on": [
             "owner"
           ]
