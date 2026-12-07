@@ -1,3 +1,17 @@
+# Transport budgets complete — connection-wide budgets, partial-frame polling, and atomic batch admission verified (hosted validation PASSED; 3 points, 40/100 → 43/100)
+
+Commit `bd64518e8237ffb5a71a046892df945f17e2c600` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`) closes the `transport-budgets` criterion on hosted run [`47811163134`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47811163134) (`companion-preflight` 13s + `full-integration` 13m46s; verified artifact ZIP SHA-256 `sha256:eb7d71af4a84f372fd13956501ba1f81f902f023135d8534c8ab9cc27cf447c7`). See [docs/validation-transport-budgets-hosted.md](validation-transport-budgets-hosted.md), `integration/hosted-47811163134-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, and `integration/local-negative-transport-budgets.txt`.
+
+Key connection-wide transport-budget and serialization guarantees completed:
+- Whole-traffic ingress accounting and partial-frame deadline polling: `ConnReader::recv_observed_polling` polls deadlines/idle expiries at the top of every read iteration (including partial-frame slow-drip continuations) and charges both decoded packets (`payload.len() + 5`) and empty compressed frames (`5`) before adapter filtering across login, configuration, and play loops in `net.rs`.
+- Pending host-completion byte budget: `early_configuration` enforces `MAX_HOST_PENDING_BYTES` (2 MiB) in `settle()`, latching `host_pending_budget_exceeded` and clearing queued output so out-of-order excess completions bypass blocked FIFO heads.
+- Fallible envelope cap: `ordered_owner` enforces `MAX_BATCH_ENVELOPES` (256) with `try_reserve` allocation in both `OrderedOwner::prepare_outbound` and `ExplicitConnection::prepare_play_outbound`, exposing zero fragments on failure.
+- Atomic permit-before-debit admission and serialized play output: `QueuedWriter` reserves queue permits in `prepare_epoch_batch`/`prepare_play_batch` before `emit_early_bodies`/`emit_play_bodies` debit budgets, dropping permits and shutting down the writer on budget refusal, and emits multi-fragment play batches atomically without interleaving concurrent game writes.
+
+**43/100; CANNOT JOIN.** Both production finish refusals and default split/flag opt-outs remain; `transport-runtime` is now unblocked (`not_started`). Next runtime gate: `GOAL.md` Step 12 (`transport-runtime`).
+
+--- Prior checkpoint follows ---
+
 # Split authority complete — per-phase, per-direction handler-backed authority verified (hosted validation PASSED; 2 points, 38/100 → 40/100)
 
 Commit `4e314d2903bff96b3590d400722ccac59388b33a` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`) closes the `split-authority` criterion on hosted run [`47733949661`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47733949661) (`companion-preflight` 21s + `full-integration` 13m51s; verified artifact ZIP SHA-256 `sha256:a6c3838cb4c32a3d0244c39d65fc5f104e5620c45db5fdfb8d9600d2a7f087e7`). See [docs/validation-split-authority-hosted.md](validation-split-authority-hosted.md), `integration/hosted-47733949661-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, and `integration/local-negative-split-authority-play.txt`.

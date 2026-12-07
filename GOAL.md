@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **40/100. CANNOT JOIN.** Step 10 is
-done. Step 11 is next.
+join, and it awards no tracker points. **43/100. CANNOT JOIN.** Step 11 is
+done. Step 12 is next.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is postponed, not done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-40/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–10 do not mean the rest is close. Do not add another no-point
+43/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–11 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -70,7 +70,7 @@ Hosted GitHub Actions is not a Minecraft server.
 
 **One connection agent.** Steps 9–12, 18, 25, and 26–29 touch the owner, the
 loader, or the Horizon patch. Those are **Alone** and not parallel with each
-other. While step 11 is open, no other agent edits those files.
+other. While step 12 is open, no other agent edits those files.
 
 **Done as local or test-profile work (not tracker-complete):**
 
@@ -95,9 +95,9 @@ other. While step 11 is open, no other agent edits those files.
    Do not redo it.
 10. **`split-authority` (2).** Done (hosted run 47733949661). **No server.**
     Do not redo it.
-11. **`transport-budgets` (3).** **Now. No server. Strong. Alone.** After 9, not
-    beside 10. Connection-wide budgets and idle expiry in play.
-12. **`transport-runtime` (3).** **No server. Strong. Alone.** After 10 and
+11. **`transport-budgets` (3).** Done (hosted run 47811163134). **No server.**
+    Do not redo it.
+12. **`transport-runtime` (3).** **Now. No server. Strong. Alone.** After 10 and
     11. Awaited writes. Failure closes the socket and resets the loader
     with no ack.
 13. **`java-split` (2).** **No server. Parallel with 9–17**, in
