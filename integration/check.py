@@ -67,6 +67,8 @@ def main():
         print('PASS: clean application, reverse check, duplicate application refused')
         net = (root / NET).read_text()
         early = (root / EARLY).read_text()
+        early_tests = (root / 'crates/horizon-client/src/net/early_configuration_tests.rs').read_text()
+        conn_src = (root / 'crates/horizon-protocol/src/connection.rs').read_text()
         writer_src = (root / 'crates/horizon-client/src/net/queued_writer.rs').read_text()
         owner_src = (root / 'crates/horizon-client/src/net/ordered_owner.rs').read_text()
         owner_tests = (root / 'crates/horizon-client/src/net/ordered_owner_tests.rs').read_text()
@@ -94,7 +96,8 @@ def main():
                 self.assertEqual(positions, sorted(positions))
                 # Early replies and keepalives admit under the epoch fence, never a
                 # fresh capture; the fresh-capture route is only the fence-less case.
-                self.assertIn('Some(fence) => writer.send_epoch_batch(bodies, fence)', net)
+                self.assertIn('Some(fence) => writer.prepare_epoch_batch(bodies, fence)', net)
+                self.assertIn('.send_prepared_batch(prepared)', net)
                 self.assertEqual(body.count('.admission_fence()'), 4)
                 self.assertIn('owner_fence.as_ref()', body)
             def test_explicit_profile_survives_play_reconfiguration_and_transfer(self):
@@ -171,6 +174,47 @@ def main():
                 self.assertIn('preframed contents bypass ordered adapter routing', writer_src)
                 self.assertIn('ledger.charge_play(1, bytes)', writer_src)
                 self.assertIn('for wire in TCP_MATRIX', owner_tests)
+            def test_transport_budgets_are_enforced_across_all_phases(self):
+                # GOAL.md step 11: raw-wire observation + idle polling in
+                # login/config/play (including unknown wire ids and empty
+                # compressed frames), host pending byte ceiling bypassing blocked
+                # heads, fallible envelope caps, and permit reservation before
+                # ledger/budget debits.
+                self.assertIn('pub fn recv_observed_polling(', conn_src)
+                self.assertIn('Next::Empty => {', conn_src)
+                self.assertIn('MAX_HOST_PENDING_BYTES', early)
+                self.assertIn('Failure("host_pending_budget_exceeded")', early)
+                self.assertIn(
+                    'host_completions_enforce_pending_byte_budget_and_bypass_blocked_head',
+                    early_tests,
+                )
+                self.assertIn('pub(crate) const MAX_BATCH_ENVELOPES: usize = 256;', owner_src)
+                self.assertIn('"reply_envelope_limit"', owner_src)
+                for needle in (
+                    'pub(crate) fn prepare_epoch_batch(',
+                    'fn reserve_bytes(',
+                    'fn publish_batch(',
+                    '"prepared batch from another writer"',
+                ):
+                    self.assertIn(needle, writer_src)
+                emit_play = net[net.index('fn emit_play_bodies('):net.index('fn emit_early_bodies(')]
+                self.assertLess(
+                    emit_play.index('.prepare_play_batch(bodies, fence)'),
+                    emit_play.index('ledger.charge_play('),
+                )
+                emit_early = net[net.index('fn emit_early_bodies('):net.index('fn emit_reply_batch(')]
+                self.assertLess(
+                    emit_early.index('prepare_epoch_batch(bodies, fence)'),
+                    emit_early.index('budget.outbound('),
+                )
+                for name in (
+                    'owner_unknown_wire_ids_and_empty_frames_charge_login_configuration_and_play',
+                    'owner_play_split_idle_deadline_matrix_covers_slow_drip_fragments_and_replacement',
+                    'owner_whole_batch_atomic_admission_under_backpressure_and_budget_limits',
+                    'owner_batch_envelope_limit_and_fallible_admission_expose_zero_fragments',
+                    'owner_play_serialized_split_emission_never_interleaves_concurrent_game_writes',
+                ):
+                    self.assertIn(f'fn {name}()', owner_tests)
             def test_host_completion_is_epoch_owned_and_awaited(self):
                 # Asynchronous host work is begun through the epoch's own sink,
                 # drained (fenced and charged) every loop iteration without further
