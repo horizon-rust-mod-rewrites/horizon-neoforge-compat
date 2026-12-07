@@ -205,6 +205,41 @@ def main():
                 self.assertIn('(SplitAuthority::Ungranted, true)', sync)
                 self.assertIn('if let Some(handler) = &self.split', sync)
                 self.assertIn('split_grant_revoked_during_assembly', sync)
+            def test_split_authority_is_per_phase_handler_backed_and_never_inferred(self):
+                # GOAL.md step 10: every phase/direction split handler defaults to
+                # None, play exit clears the committed grant, incomplete config
+                # split refuses at finish, sticky play revocations and post-finish
+                # grant re-reads hold, prepare_play_outbound validates batches,
+                # and the three phase/direction/inference tests are present.
+                for needle in (
+                    'fn reassembler(&self) -> Option<Box<dyn Reassembly>>',
+                    'fn play_reassembler(&self) -> Option<Box<dyn Reassembly>>',
+                    'fn play_splitter(&self) -> Option<Box<dyn Splitting>>',
+                    'pub(crate) fn committed_play_split_grant(&self) -> SplitGrant',
+                ):
+                    self.assertIn(needle, early)
+                for needle in (
+                    '.and_then(|handler| handler.play_reassembler())',
+                    'play_split_handler_not_installed',
+                    'struct PlayGrantDropGuard',
+                ):
+                    self.assertIn(needle, net)
+                for needle in (
+                    'incomplete_split_at_finish',
+                    'play_inbound_revoked',
+                    'play_outbound_revoked',
+                    'committed_play_split_grant()',
+                    'reply_count_limit',
+                    'reply_split_size_limit',
+                    'valid_id(&reply.channel)',
+                ):
+                    self.assertIn(needle, owner_src)
+                for name in (
+                    'owner_split_authority_requires_matching_phase_and_direction_host_handlers',
+                    'owner_split_authority_never_infers_from_registration_common_or_threshold',
+                    'owner_split_authority_refuses_incomplete_config_split_at_finish_and_sticky_play_revocation',
+                ):
+                    self.assertIn(f'fn {name}()', owner_tests)
             def test_outbound_split_is_negotiated_verified_and_atomic(self):
                 # Over-limit replies need the negotiated serverbound grant AND an
                 # installed splitter (none by default); bridges never emit raw
