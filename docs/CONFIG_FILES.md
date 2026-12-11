@@ -1,0 +1,59 @@
+# Config-file configuration task — exact baseline only (`GOAL.md` step 14)
+
+Targets MC 1.21.1 / protocol 767 / NeoForge 21.1.248.
+`provenance/config-files.json` pins exact source-file hashes in the verified
+NeoForge source artifact (`b4b912457549ff586873ce78b39b08af96f11a0e3a54c6b77576c6a25907083f`).
+No upstream implementation is redistributed.
+
+## Source audit
+
+- **`ConfigFilePayload`** (`neoforge:config_file`): `ByteBufCodecs.STRING_UTF8`
+  (`fileName`, VarInt byte length + UTF-8 bytes) followed by
+  `NeoForgeStreamCodecs.UNBOUNDED_BYTE_ARRAY` (`contents`, VarInt byte length +
+  raw bytes).
+- **Registration (`NetworkInitialization`)**: `configurationToClient`, optional,
+  version `"1"`. There is **no** serverbound acknowledgment channel.
+- **Task (`ConfigurationInitialization` / `SyncConfig`)**: queued only when
+  `listener.hasChannel(ConfigFilePayload.TYPE)` is true. `SyncConfig.run` sends
+  one `ConfigFilePayload` per `ModConfig.Type.SERVER` config and immediately
+  calls `listener().finishCurrentTask(type())`.
+- **Client handling (`ClientPayloadHandler` / `ConfigSync`)**: applies synced
+  bytes only when `!Minecraft.getInstance().isLocalServer()` and `fileName` is
+  registered in `ModConfigs.getFileMap()`.
+- **Stock server config (`NeoForgeConfig.Server`, `neoforge-server.toml`)**:
+  five top-level keys (`removeErroringBlockEntities`, `removeErroringEntities`,
+  `fullBoundingBoxLadders`, `permissionHandler`, `advertiseDedicatedServerToLan`).
+  `fullBoundingBoxLadders` changes client ladder collision behavior when `true`.
+
+## Local stricter safety policy (`src/config_files.rs`)
+
+- **Bounded wire & epoch budgets**: single payload capped at `MAX_BODY` (32,767
+  bytes), `file_name` capped at `MAX_FILE_NAME` (256 bytes), epoch file count
+  capped at `MAX_CONFIG_FILES` (64), aggregate wire/content bytes bounded by
+  `ConfigFileLimits`. Truncation, trailing bytes, negative/overflow VarInts, and
+  path traversal/control characters fail closed.
+- **Known names only**: unlike upstream's silent ignore of unknown filenames,
+  any config file not explicitly declared in `ConfigFileHost::known_files`
+  terminates and poisons the epoch.
+- **Refuse unenforceable semantics**: `ConfigFileHost::validate_config` must
+  parse and verify every setting before staging. `NeoForgeServerConfig::parse_toml`
+  and `NeoForgeServerConfig::enforce` reject unknown keys, duplicate keys, TOML
+  sections, malformed values, and `fullBoundingBoxLadders = true` unless the
+  host explicitly attests `supports_full_bounding_box_ladders = true`.
+- **No client ack, atomic commit, and epoch cleanup**: `ConfigSyncOutcome::ack_channel()`
+  is always `None`. Validated configs are staged and published atomically via
+  `ConfigFileHost::commit_atomically`; any validation/commit error or unwinding
+  panic poisons the task and discards staged configs without partial publication.
+  `ConfigFileTask::close` revokes epoch-local state via `ConfigFileHost::clear_epoch`.
+  `ConnectionLocality::LocalIntegrated` fails closed on receipt.
+
+## Scope and limits
+
+- Standalone task module only (`src/config_files.rs`, `tests/config_files.rs`,
+  `provenance/config-files.json`, `docs/CONFIG_FILES.md`, and `pub mod config_files;`
+  in `src/lib.rs`). Does **not** modify `Loader`, the ordered owner, the Horizon
+  patch, or either production finish refusal; wiring into the full task graph
+  belongs to `GOAL.md` step 18 (`task-order`).
+- Offline synthetic tests only; no Minecraft server was started and no hosted CI
+  run has closed the `config-files` tracker row yet. Tracker remains **46/100;
+  CANNOT JOIN.**

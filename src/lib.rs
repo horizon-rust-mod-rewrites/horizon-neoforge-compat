@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub mod codec;
 pub mod component;
+pub mod config_files;
 pub mod extensible_enums;
 pub mod extension;
 pub mod feature_flags;
