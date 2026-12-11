@@ -406,6 +406,71 @@ def main():
                 self.assertIn('let registries = configure_with_profile(', body)
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('resources,\n        payloads,\n        initial,\n        None,', net)
+            def test_transport_runtime_direct_framing_and_awaited_write_failure_cleanup(self):
+                # GOAL.md step 12 (transport-runtime): pre-mapped split/prepared
+                # batches enter direct framing ONLY with authority and a phase
+                # fence (never ordinary adapter translation twice), writes are
+                # awaited, and worker/write failures fail the ledger and close
+                # the socket without ack.
+                for needle in [
+                    'pub fn send_configuration_direct_batch(',
+                    'pub fn send_play_direct_batch(',
+                    'direct configuration batch cannot finish',
+                    'direct play batch cannot change phase',
+                    'direct_configuration_and_play_batches_frame_without_second_translation_and_refuse_phase_changes',
+                    'direct_batch_mid_write_failure_closes_transport_and_blocks_later_writes',
+                ]:
+                    self.assertIn(needle, conn_src)
+                for needle in [
+                    'pub(crate) fn prepare_direct_epoch_batch(',
+                    'pub(crate) fn prepare_direct_play_batch(',
+                    'writer.send_configuration_direct_batch(&bodies, fence)',
+                    'writer.send_play_direct_batch(&bodies, fence)',
+                    'unfenced direct batch',
+                    'ledger.fail();',
+                ]:
+                    self.assertIn(needle, writer_src)
+                for needle in [
+                    'pub(crate) enum PreparedOutbound {',
+                    'encode_wire_configuration_custom_payload(',
+                    'encode_wire_play_custom_payload(',
+                    'Ok(PreparedOutbound::Direct(out))',
+                    'Ok(PreparedOutbound::Direct(output))',
+                ]:
+                    self.assertIn(needle, owner_src)
+                for needle in [
+                    'fn emit_direct_early_bodies(',
+                    'fn emit_direct_play_bodies(',
+                    'ordered_owner::PreparedOutbound::Direct(bodies)',
+                ]:
+                    self.assertIn(needle, net)
+                direct_early = net[net.index('fn emit_direct_early_bodies('):net.index('fn emit_reply_batch(')]
+                self.assertLess(
+                    direct_early.index('prepare_direct_epoch_batch('),
+                    direct_early.index('budget.outbound('),
+                )
+                self.assertLess(
+                    direct_early.index('budget.outbound('),
+                    direct_early.index('send_prepared_batch('),
+                )
+                self.assertIn('receipt.wait(timeout)', direct_early)
+                direct_play = net[net.index('fn emit_direct_play_bodies('):net.index('fn emit_direct_early_bodies(')]
+                self.assertLess(
+                    direct_play.index('prepare_direct_play_batch('),
+                    direct_play.index('ledger.charge_play('),
+                )
+                self.assertLess(
+                    direct_play.index('ledger.charge_play('),
+                    direct_play.index('send_prepared_batch('),
+                )
+                self.assertIn('receipt.wait(EARLY_WRITE_TIMEOUT)', direct_play)
+                for test_name in [
+                    'owner_direct_framing_route_requires_authority_and_never_double_translates',
+                    'owner_awaited_write_failure_in_configuration_closes_socket_and_resets_loader_without_ack',
+                    'owner_awaited_write_failure_in_play_closes_socket_and_revokes_play_split_without_ack',
+                    'owner_direct_batch_admission_refuses_unfenced_stale_and_wrong_writer_batches',
+                ]:
+                    self.assertIn(f'fn {test_name}()', owner_tests)
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(Structure)
         assert unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
         flags = []
