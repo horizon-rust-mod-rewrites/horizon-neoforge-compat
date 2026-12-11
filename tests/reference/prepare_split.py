@@ -16,6 +16,10 @@ NF_SHA256 = 'b4b912457549ff586873ce78b39b08af96f11a0e3a54c6b77576c6a25907083f'
 SERVER_SHA1 = '59353fb40c36d304f2035d51e7d6e6baa98dc05c'
 MAPPINGS_SHA1 = '03f8985492bda0afc0898465341eb0acef35f570'
 INNER_JAR_SHA256 = 'c301de10f575027d13eac18c7f34409d60648cf56a35d566aa1f530ff617840a'
+VERSION_JSON_SHA256S = {
+    'c777c905e70200bf7320364d9478b6c069c5599c348cbb22498b9d79e7f2faab',
+    'bb0a1413744530df54451e4f973bac81b1e27477999e79cfe7e66aaf6d4db6e6',
+}
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -225,6 +229,7 @@ def main():
         manifest = json.loads(fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', scratch / 'manifest.json'))
         version = next(v for v in manifest['versions'] if v['id'] == '1.21.1')
         fetch(version['url'], scratch / 'version.json', version['sha1'])
+    assert hashlib.sha256((scratch / 'version.json').read_bytes()).hexdigest() in VERSION_JSON_SHA256S
     metadata = json.loads((scratch / 'version.json').read_text())
     assert metadata['downloads']['server']['sha1'] == SERVER_SHA1
     assert metadata['downloads']['server_mappings']['sha1'] == MAPPINGS_SHA1
@@ -250,7 +255,10 @@ def main():
         'net.minecraft.resources.ResourceLocation -> akr:': [
             'fromNamespaceAndPath(java.lang.String,java.lang.String) -> a',
         ],
-        'net.minecraft.network.protocol.PacketFlow -> zh:': [],
+        'net.minecraft.network.protocol.PacketFlow -> zh:': [
+            'net.minecraft.network.protocol.PacketFlow SERVERBOUND -> a',
+            'net.minecraft.network.protocol.PacketFlow CLIENTBOUND -> b',
+        ],
         'net.minecraft.network.protocol.common.custom.CustomPacketPayload -> aaj:': [
             'net.minecraft.network.protocol.common.custom.CustomPacketPayload$Type type() -> a',
         ],

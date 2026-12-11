@@ -44,6 +44,10 @@ repository** and verifies:
   - `SplitPacketPayload.java`: `3503fc94bce80767f57b9dcd07418692dd2390d57f3e9e3a10936c2e2780d44a`
   - `GenericPacketSplitter.java`: `550a1c005c992c60a4de3924bbfd8dea691c2e8469462cad4a1dc882599ea732`
   - `NeoForgeStreamCodecs.java`: `a2de86a00f85a3be554b759c72716afdcbda5bfdd6f539b5fa81f846be46c616`
+- Official 1.21.1 `version.json` SHA-256
+  `c777c905e70200bf7320364d9478b6c069c5599c348cbb22498b9d79e7f2faab` (also
+  accepting the historical `prepare.py` cache digest
+  `bb0a1413744530df54451e4f973bac81b1e27477999e79cfe7e66aaf6d4db6e6`).
 - Official 1.21.1 server bundle SHA-1 `59353fb40c36d304f2035d51e7d6e6baa98dc05c`
   and official mappings SHA-1 `03f8985492bda0afc0898465341eb0acef35f570`.
 - Extracted server runtime SHA-256
@@ -117,3 +121,15 @@ The recorded release run passed:
   non-power-of-two packet sizes.
 - **13** Rust `OutboundSplitter` threshold/protocol/limit/packet-ID refusals.
 - **256** bounded deterministic smoke inputs (every Rust acceptance agrees).
+## Text envelope
+
+Both `SplitReference.java` and `src/bin/split-reference.rs` speak a line-oriented,
+tab-separated protocol over stdin/stdout for trusted local differential testing
+(never network-exposed). Every response line begins with `REF\tOK\t<result>` or
+`REF\tERR\t<classification>`.
+
+- `limits\t<packet_limit>` (Java only): returns `<max_payload>\t<max_compressed>\t<max_uncompressed>` from `GenericPacketSplitter.determineMaxPayloadSize` and `CompressionDecoder`.
+- `part_encode\t<marker>\t<content_hex>` (Java only): encodes `SplitPacketPayload.STREAM_CODEC` for `[marker] || content` (or raw `content` when `marker < 0`), returning hex wire bytes.
+- `part_decode\t<body_hex>` (Java & Rust): decodes one `neoforge:split` part body (with full-buffer consumption), returning `<marker_decimal>:<content_hex>`.
+- `split\t<flow>\t<protocol>\t<packet_limit>\t<original_hex>` (Java & Rust; Java also supports `split_heap` using `Unpooled.buffer()`): returns `U\t<original_hex>` if unsplit or `S\t<part0_hex>;<part1_hex>;...` if split.
+- `reassemble\t<part0_hex>;<part1_hex>;...` (Java & Rust): feeds each split part in sequence and returns `<pending_0_or_1>\t<completed0_hex>;...`.

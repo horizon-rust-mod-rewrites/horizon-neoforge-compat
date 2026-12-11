@@ -140,10 +140,8 @@ def main():
     assert j_anchor == ['OK', 'S\t' + ';'.join(anchor_expected_parts)], j_anchor
     assert r_anchor == ['OK', 'S\t' + ';'.join(anchor_expected_parts)], r_anchor
 
-    # 2-byte VarInt array length anchor: 127 content bytes -> length 128 -> VarInt 0x80 0x01
-    anchor_127 = bytes([0x01]) + bytes([0x42] * 126) + bytes([0x99])  # 128 bytes at limit 153 -> part_content 127
-    # Wait: limit 153 >= 128 would be unsplit! Use limit 127? Then part_content = 101.
-    # For part_content = 127, limit = 153 and len = 154 -> parts of 127 and 27 bytes.
+    # 2-byte VarInt array length anchor: at limit=153 (part_content=127), 154 bytes split into
+    # 127 bytes (array length 128 -> VarInt 0x80 0x01) and 27 bytes (array length 28 -> 0x1c).
     anchor_154 = bytes([0x01]) + bytes([0x42] * 153)
     expected_p0 = '800101' + anchor_154[:127].hex()
     expected_p1 = '1c02' + anchor_154[127:].hex()
@@ -355,12 +353,7 @@ def main():
     assert j_div_re[2][1] == '0\t04dd'
 
     # Upstream Unpooled.buffer() backing-array over-copy divergence:
-    # 30-byte packet at limit=28 (part_content=2): Unpooled.buffer() allocates 256-byte backing array!
-    orig_30 = make_bytes(SEED + 30, 30)
-    j_heap = batch(java, [('split_heap', 'serverbound', 'configuration', '28', orig_30.hex())], scratch)[0]
-    r_exact = batch(rust, [('split', 'serverbound', 'configuration', '28', orig_30.hex())], scratch)[0]
-    assert j_heap[0] == 'OK' and r_exact[0] == 'OK'
-    # Wait: 30 bytes with part_content=2 divides evenly (15*2=30), so pick 29 bytes (15 parts: 14*2 + 1)!
+    # 29-byte packet at limit=28 (part_content=2, 14*2 + 1) pads the final 1-byte slice to 2 bytes.
     orig_29 = make_bytes(SEED + 29, 29)
     j_heap29 = batch(java, [('split_heap', 'serverbound', 'configuration', '28', orig_29.hex())], scratch)[0]
     r_exact29 = batch(rust, [('split', 'serverbound', 'configuration', '28', orig_29.hex())], scratch)[0]

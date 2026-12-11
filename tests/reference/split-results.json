@@ -73,8 +73,8 @@
     "aaj$b.class": "51d649cd4c47650c5088dcbd6942f409eb55718b2e264e150fff61ce74fc4033"
   },
   "test_driver_sha256": {
-    "tests/reference/differential_split.py": "17b54f7169e260a70856dd13198fd9687ce2f8536be56b738645aed5565010fd",
-    "tests/reference/prepare_split.py": "d9a4326747bc32ee4515afcbfa48b2c2aa9584aa0f9e2d1fdae94ceebe837102",
+    "tests/reference/differential_split.py": "42036f5332302d35cb92e308a364e1647bd4cfc63aa39dced51df2a8cc0c3d47",
+    "tests/reference/prepare_split.py": "ad6e35bd3ea37c160c3769f8ac9690387c6b82303bb296fea2ceea87863ad360",
     "tests/reference/SplitReference.java": "d6995415883d9701673e60e8d611a91fd8132cc0bc957f091dd03c75e49cab7f",
     "src/bin/split-reference.rs": "b2cc79b5dcee5d0f19564c775cf421237bf42c68740f9b9eee743a29ce19e19f"
   },
