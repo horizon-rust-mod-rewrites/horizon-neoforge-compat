@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **43/100. CANNOT JOIN.** Step 11 is
-done. Step 12 is next.
+join, and it awards no tracker points. **46/100. CANNOT JOIN.** Step 12 is
+done. Step 14 (`config-files`) is next (Steps 14–17 may run in parallel; Step 13 `java-split` is postponed, not done).
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is postponed, not done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-43/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–11 do not mean the rest is close. Do not add another no-point
+46/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–12 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -70,7 +70,7 @@ Hosted GitHub Actions is not a Minecraft server.
 
 **One connection agent.** Steps 9–12, 18, 25, and 26–29 touch the owner, the
 loader, or the Horizon patch. Those are **Alone** and not parallel with each
-other. While step 12 is open, no other agent edits those files.
+other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-order`) after 14–17.
 
 **Done as local or test-profile work (not tracker-complete):**
 
@@ -97,13 +97,12 @@ other. While step 12 is open, no other agent edits those files.
     Do not redo it.
 11. **`transport-budgets` (3).** Done (hosted run 47811163134). **No server.**
     Do not redo it.
-12. **`transport-runtime` (3).** **Now. No server. Strong. Alone.** After 10 and
-    11. Awaited writes. Failure closes the socket and resets the loader
-    with no ack.
+12. **`transport-runtime` (3).** Done (hosted run 48773459781). **No server.**
+    Do not redo it.
 13. **`java-split` (2).** **No server. Parallel with 9–17**, in
     `tests/reference` and the Java split harness only. **Strong** to open
     the harness. **Weak ok** to add malformed and oversized cases after that.
-14. **`config-files` (3).** **No server. Strong. Parallel with 13, 15, 16,
+14. **`config-files` (3).** **Now. No server. Strong. Parallel with 13, 15, 16,
     17.** New task files only, not the owner or the patch. Known names only.
     Refuse semantics the host cannot enforce.
 15. **`data-maps` (3).** **No server. Strong. Parallel with 13, 14, 16, 17.**

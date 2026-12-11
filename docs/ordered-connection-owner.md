@@ -1,3 +1,16 @@
+# Transport runtime complete — fenced direct framing and awaited write failure cleanup verified (hosted validation PASSED; 3 points, 43/100 → 46/100)
+
+Commit `9f38a483f7a71dc25b0c8ce8285b3c8b7625a373` (Merge pull request #13 from `feat/step12-transport-runtime`, Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`) closes the `transport-runtime` criterion on hosted run [`48773459781`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48773459781) (`companion-preflight` 16s + `full-integration` 13m31s; verified artifact ZIP SHA-256 `sha256:5e3c735ec2515d64d4d496f3c875cb101288a0a4f860b8b33d336bb53fe7d9e5`). See [docs/validation-transport-runtime-hosted.md](validation-transport-runtime-hosted.md) and `integration/hosted-48773459781-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`.
+
+Key production transport-runtime guarantees completed:
+- Fenced direct framing route in `horizon-protocol`: `ConnWriter::send_configuration_direct_batch` and `ConnWriter::send_play_direct_batch` emit pre-mapped protocol-767 wire bodies directly under verified adapter identity, ordered mode, and non-transition phase fences without re-entering adapter translation, refusing empty batches and phase-change wire IDs before emitting any packet and shutting down the transport on mid-batch failure.
+- Authority-gated outbound routing: `OrderedOwner::prepare_outbound` and `ExplicitConnection::prepare_play_outbound` return `PreparedOutbound::{Ordinary, Direct}`, routing oversized split/prepared batches to `Direct` only when outbound split authority and the host splitter are verified.
+- Fenced writer admission and awaited write failure cleanup: `QueuedWriter::prepare_direct_epoch_batch` / `prepare_direct_play_batch` refuse unfenced or cross-writer direct batches; the writer shares `ConnectionLedger` so any write error marks the ledger failed alongside transport shutdown; `emit_direct_early_bodies` and `emit_direct_play_bodies` preserve permit-before-debit admission and await `WriteReceipt::wait(...)` completion, closing the socket and resetting the loader / revoking play split with no ack on failure.
+
+**46/100; CANNOT JOIN.** Both production finish refusals and default split/flag opt-outs remain; `Ordered production transport and split support` reaches 18/20 (`java-split` postponed). Next: `GOAL.md` Steps 14–17 starting with Step 14 (`config-files`).
+
+--- Prior checkpoint follows ---
+
 # Transport budgets complete — connection-wide budgets, partial-frame polling, and atomic batch admission verified (hosted validation PASSED; 3 points, 40/100 → 43/100)
 
 Commit `bd64518e8237ffb5a71a046892df945f17e2c600` (Horizon pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`) closes the `transport-budgets` criterion on hosted run [`47811163134`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47811163134) (`companion-preflight` 13s + `full-integration` 13m46s; verified artifact ZIP SHA-256 `sha256:eb7d71af4a84f372fd13956501ba1f81f902f023135d8534c8ab9cc27cf447c7`). See [docs/validation-transport-budgets-hosted.md](validation-transport-budgets-hosted.md), `integration/hosted-47811163134-{companion-isolated,core,full-check,full-driver,patch,scope}.txt`, and `integration/local-negative-transport-budgets.txt`.
