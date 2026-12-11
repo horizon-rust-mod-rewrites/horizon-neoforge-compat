@@ -3906,7 +3906,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,9038 @@
+@@ -0,0 +1,9054 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -12487,7 +12487,15 @@ new file mode 100644
 +                        .lock()
 +                        .unwrap()
 +                        .recv_timeout(Duration::from_secs(2));
-+                    let large: Vec<u8> = (0..400_000usize).map(|i| (i % 251) as u8).collect();
++                    let mut state = 0x9e37_79b9_7f4a_7c15u64;
++                    let large: Vec<u8> = (0..400_000usize)
++                        .map(|_| {
++                            state ^= state << 13;
++                            state ^= state >> 7;
++                            state ^= state << 17;
++                            (state >> 24) as u8
++                        })
++                        .collect();
 +                    Ok(vec![Reply {
 +                        channel: "c:version".into(),
 +                        body: large,
@@ -12604,7 +12612,15 @@ new file mode 100644
 +                        .lock()
 +                        .unwrap()
 +                        .recv_timeout(Duration::from_secs(2));
-+                    let large: Vec<u8> = (0..400_000usize).map(|i| (i % 251) as u8).collect();
++                    let mut state = 0x9e37_79b9_7f4a_7c15u64;
++                    let large: Vec<u8> = (0..400_000usize)
++                        .map(|_| {
++                            state ^= state << 13;
++                            state ^= state >> 7;
++                            state ^= state << 17;
++                            (state >> 24) as u8
++                        })
++                        .collect();
 +                    Ok(vec![Reply {
 +                        channel: LARGE_CHANNEL.into(),
 +                        body: large,
@@ -13134,7 +13150,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        };
          let closer = Arc::new(writer.closer()?);
          let alive = Arc::new(AtomicBool::new(true));
-+        let play_ledger = Arc::new(Mutex::new(None));
++        let play_ledger: Arc<Mutex<Option<ConnectionLedger>>> = Arc::new(Mutex::new(None));
 +        let worker_ledger = play_ledger.clone();
          let version = writer.server_version();
          let secure_chat = Box::new(writer.legacy_secure_chat_observer());
