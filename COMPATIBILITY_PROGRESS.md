@@ -1,10 +1,10 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 43% (43/100 points).**
+**Evidence-backed checklist completion: 46% (46/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
-Updated: 2026-12-07. Rubric: v1.
+Updated: 2026-12-11. Rubric: v1.
 
 ## What this percentage means
 
@@ -17,8 +17,8 @@ Updated: 2026-12-07. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `bd64518e8237ffb5a71a046892df945f17e2c600`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/47811163134); [retained selected-engine evidence](integration/hosted-47811163134-full-check.txt).
+- Tested source SHA: `9f38a483f7a71dc25b0c8ce8285b3c8b7625a373`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48773459781); [retained selected-engine evidence](integration/hosted-48773459781-full-check.txt).
 - See the exact checkpoint evidence for executed suites and counts. Retained bounded log tails are labelled as such, not complete artifacts. Selected engine suites are not all upstream tests; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
@@ -28,7 +28,7 @@ Updated: 2026-12-07. Rubric: v1.
 | --- | ---: | ---: |
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
-| Ordered production transport and split support | 15 / 20 | 75.0% |
+| Ordered production transport and split support | 18 / 20 | 90.0% |
 | Required configuration tasks and host behavior | 2 / 16 | 12.5% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
@@ -67,7 +67,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `owner` — Single live ordered connection owner | 4 | complete | One owner serializes both phase transitions, Loader epoch, ingress, preparation, queued writes and close/reset; idle timer cannot race them. Prerequisites: `adapter-seams`, `selection`. Evidence: [docs/validation-owner-hosted.md](docs/validation-owner-hosted.md) (checkpoint `732425a`); [integration/hosted-47715098048-full-check.txt](integration/hosted-47715098048-full-check.txt) (checkpoint `732425a`); [integration/hosted-47715098048-companion-isolated.txt](integration/hosted-47715098048-companion-isolated.txt) (checkpoint `732425a`); [integration/hosted-47715098048-core.txt](integration/hosted-47715098048-core.txt) (checkpoint `732425a`); [integration/hosted-47715098048-patch.txt](integration/hosted-47715098048-patch.txt) (checkpoint `732425a`); [integration/local-negative-play-owner.txt](integration/local-negative-play-owner.txt) (checkpoint `732425a`) |
 | `split-authority` — Negotiated bidirectional split authority | 2 | complete | Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference. Prerequisites: `owner`. Evidence: [docs/validation-split-authority-hosted.md](docs/validation-split-authority-hosted.md) (checkpoint `4e314d2`); [integration/hosted-47733949661-full-check.txt](integration/hosted-47733949661-full-check.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-companion-isolated.txt](integration/hosted-47733949661-companion-isolated.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-core.txt](integration/hosted-47733949661-core.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-patch.txt](integration/hosted-47733949661-patch.txt) (checkpoint `4e314d2`); [integration/local-negative-split-authority-play.txt](integration/local-negative-split-authority-play.txt) (checkpoint `4e314d2`) |
 | `transport-budgets` — Connection-wide bounded admission and idle expiry | 3 | complete | Whole-traffic/pending budgets, idle assembly deadline, fallible whole-batch atomic admission and serialized output are enforced by real owner. Prerequisites: `owner`, `assembly`, `splitter`. Evidence: [docs/validation-transport-budgets-hosted.md](docs/validation-transport-budgets-hosted.md) (checkpoint `bd64518`); [integration/hosted-47811163134-full-check.txt](integration/hosted-47811163134-full-check.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-companion-isolated.txt](integration/hosted-47811163134-companion-isolated.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-core.txt](integration/hosted-47811163134-core.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-patch.txt](integration/hosted-47811163134-patch.txt) (checkpoint `bd64518`); [integration/local-negative-transport-budgets.txt](integration/local-negative-transport-budgets.txt) (checkpoint `bd64518`) |
-| `transport-runtime` — Production ingress/emission and awaited completion | 3 | not started | Actual ingress and direct framing route are enabled only with authority; dispatch/write completion is awaited; failures close socket and reset Loader without ack. Prerequisites: `split-authority`, `transport-budgets`. No completion evidence yet. |
+| `transport-runtime` — Production ingress/emission and awaited completion | 3 | complete | Actual ingress and direct framing route are enabled only with authority; dispatch/write completion is awaited; failures close socket and reset Loader without ack. Prerequisites: `split-authority`, `transport-budgets`. Evidence: [docs/validation-transport-runtime-hosted.md](docs/validation-transport-runtime-hosted.md) (checkpoint `9f38a48`); [integration/hosted-48773459781-full-check.txt](integration/hosted-48773459781-full-check.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-companion-isolated.txt](integration/hosted-48773459781-companion-isolated.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-core.txt](integration/hosted-48773459781-core.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-patch.txt](integration/hosted-48773459781-patch.txt) (checkpoint `9f38a48`) |
 | `java-split` — Java split codec/transport interoperability | 2 | not started | Pinned independent Java split reference and malformed/limit/threshold cases validate both directions against Rust. No completion evidence yet. |
 
 ### Required configuration tasks and host behavior
