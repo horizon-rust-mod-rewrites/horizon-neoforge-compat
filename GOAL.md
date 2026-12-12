@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **51/100. CANNOT JOIN.** Steps 12–14
-are done. Steps 15–17 (`data-maps`, `enums`, `host-flags`) are next and may run in parallel.
+join, and it awards no tracker points. **54/100. CANNOT JOIN.** Steps 12–15
+are done. Steps 16–17 (`enums`, `host-flags`) are next and may run in parallel.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-51/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–14 do not mean the rest is close. Do not add another no-point
+54/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–15 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -102,8 +102,8 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
 13. **`java-split` (2).** Done (`4eab2df`). **No server.** Do not redo it.
 14. **`config-files` (3).** Done (hosted run 48906740172). **No server.**
     Do not redo it.
-15. **`data-maps` (3).** **No server. Strong. Parallel with 13, 14, 16, 17.**
-    New task files only. "None mandatory on stock" does not close the row.
+15. **`data-maps` (3).** Done (hosted run 48958436817). **No server.**
+    Do not redo it.
 16. **`enums` (3).** **No server. Strong. Parallel with 13, 14, 15, 17.**
     Stay in the enum task files. Hosted CI, not a live world. The
     test-profile inventory does not close this row.

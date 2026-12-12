@@ -92,6 +92,7 @@ No upstream implementation is redistributed.
   `src/lib.rs`). Does **not** modify `Loader`, the ordered owner, the Horizon
   patch, or either production finish refusal; wiring into the full task graph
   belongs to `GOAL.md` step 18 (`task-order`).
-- Offline synthetic tests only; no Minecraft server was started and no hosted CI
-  run has closed the `data-maps` tracker row yet. Tracker remains **48/100;
+- Offline synthetic tests only; no Minecraft server was started. Closed on
+  verified hosted run `48958436817` (commit `0937b8bec6b33eb6697fecd4716f3a33c7609cbf`;
+  see `docs/validation-data-maps-hosted.md`). Tracker moves to **54/100;
   CANNOT JOIN.**
