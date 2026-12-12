@@ -2328,3 +2328,177 @@ fn constructor_rejects_config_file_task_with_pre_staged_files_and_closes_it() {
     );
     assert_eq!(log.borrow().config_clears, vec![1]);
 }
+
+#[test]
+fn failure_and_close_revoke_completed_tasks_and_finish_configuration_error_is_consistent() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            140,
+        )
+        .unwrap();
+    runner
+        .receive(registry_sync::COMPLETED_CHANNEL, &[], 150)
+        .unwrap();
+    assert_eq!(
+        runner.completed_tasks(),
+        &[ConfigurationTaskId::SyncRegistries]
+    );
+
+    // Production finish_configuration refuses, poisons, and revokes completed_tasks.
+    let active_err = runner.finish_configuration(160).unwrap_err();
+    assert_eq!(
+        active_err,
+        Error::UnsupportedTask("configuration completion/play".into())
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert!(runner.completed_tasks().is_empty());
+    assert!(runner.negotiated_tasks().is_empty());
+
+    // Calling finish_configuration while Failed returns the exact same error.
+    assert_eq!(runner.finish_configuration(170), Err(active_err.clone()));
+
+    // Closing also revokes completed_tasks on a healthy runner and returns the same finish error.
+    let mut runner2 = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        200,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner2, &[], 210, 220).unwrap();
+    runner2
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 230)
+        .unwrap();
+    runner2
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            240,
+        )
+        .unwrap();
+    runner2
+        .receive(registry_sync::COMPLETED_CHANNEL, &[], 250)
+        .unwrap();
+    assert_eq!(
+        runner2.completed_tasks(),
+        &[ConfigurationTaskId::SyncRegistries]
+    );
+    runner2.close();
+    assert_eq!(runner2.state(), TaskRunnerState::Closed);
+    assert!(runner2.completed_tasks().is_empty());
+    assert!(runner2.negotiated_tasks().is_empty());
+    assert_eq!(runner2.finish_configuration(260), Err(active_err));
+}
+
+#[test]
+fn extra_registrations_reset_task_timeout_within_epoch_lifetime_and_common_policy_is_symmetric() {
+    // Symmetric policy validation: CommonVersion without CommonRegister and
+    // CommonRegister without CommonVersion are both rejected.
+    let mut only_version = TaskGraphPolicy::default();
+    only_version
+        .required_tasks
+        .insert(ConfigurationTaskId::CommonVersion);
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            ConfigurationTaskBundle::new(),
+            only_version,
+            100,
+        )
+        .err(),
+        Some(Error::Invalid(
+            "CommonVersion and CommonRegister must be required together"
+        ))
+    );
+
+    let mut only_register = TaskGraphPolicy::default();
+    only_register
+        .required_tasks
+        .insert(ConfigurationTaskId::CommonRegister);
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            ConfigurationTaskBundle::new(),
+            only_register,
+            100,
+        )
+        .err(),
+        Some(Error::Invalid(
+            "CommonVersion and CommonRegister must be required together"
+        ))
+    );
+
+    // Valid negotiated extra_registrations traffic resets task_timeout_ms,
+    // while epoch_lifetime_ms remains an absolute ceiling.
+    fn accept_any(_: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    let custom_id = Id::parse("example:custom_cfg").unwrap();
+    let custom_reg = horizon_neoforge_compat::negotiation::Registration {
+        phase: Phase::Configuration,
+        id: custom_id.clone(),
+        version: "1".into(),
+        direction: Direction::Clientbound,
+        optional: true,
+        max_body: 64,
+        receive: Some(accept_any),
+        validate_send: None,
+    };
+    let policy = TaskGraphPolicy {
+        deadlines: TaskOrderDeadlines {
+            epoch_lifetime_ms: 1_000,
+            task_timeout_ms: 300,
+        },
+        required_tasks: BTreeSet::new(),
+    };
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new().with_extra_registrations(vec![custom_reg]),
+        policy,
+        0,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 50, 100).unwrap();
+
+    // Custom packets every 250ms keep the epoch alive past the 300ms task_timeout_ms.
+    runner.receive("example:custom_cfg", b"pkt1", 350).unwrap();
+    runner.receive("example:custom_cfg", b"pkt2", 600).unwrap();
+    runner.receive("example:custom_cfg", b"pkt3", 850).unwrap();
+    assert_eq!(runner.state(), TaskRunnerState::Configuring);
+
+    // Absolute epoch_lifetime_ms (1000ms from started_ms=0) still terminates.
+    assert_eq!(
+        runner.receive("example:custom_cfg", b"pkt4", 1_000),
+        Err(Error::State("configuration epoch lifetime exceeded"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+}

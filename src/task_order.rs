@@ -562,13 +562,13 @@ impl ConfigurationTaskRunner {
         }
         if policy
             .required_tasks
-            .contains(&ConfigurationTaskId::CommonRegister)
-            && !policy
+            .contains(&ConfigurationTaskId::CommonVersion)
+            != policy
                 .required_tasks
-                .contains(&ConfigurationTaskId::CommonVersion)
+                .contains(&ConfigurationTaskId::CommonRegister)
         {
             return Err(Error::Invalid(
-                "CommonRegister cannot be required without CommonVersion",
+                "CommonVersion and CommonRegister must be required together",
             ));
         }
 
@@ -841,8 +841,12 @@ impl ConfigurationTaskRunner {
                     }
                     // Raw neoforge:split, unnegotiated channels, and any other
                     // channels delegate to Loader (which fails closed on
-                    // unnegotiated or raw split payloads).
-                    this.loader.receive(channel, bytes)
+                    // unnegotiated or raw split payloads). Valid negotiated
+                    // custom configuration traffic advances the per-step
+                    // inactivity clock while epoch_lifetime_ms stays absolute.
+                    let out = this.loader.receive(channel, bytes)?;
+                    this.step_started_ms = now_ms;
+                    Ok(out)
                 }
             }
         })
@@ -1030,7 +1034,7 @@ impl ConfigurationTaskRunner {
             TaskRunnerState::Closed | TaskRunnerState::Failed
         ) {
             return Err(Error::UnsupportedTask(
-                "configuration finish / play entry is intentionally not implemented".into(),
+                "configuration completion/play".into(),
             ));
         }
         let _ = self.check_deadlines(now_ms);
@@ -1050,7 +1054,7 @@ impl ConfigurationTaskRunner {
             return;
         }
         self.state = TaskRunnerState::Closed;
-        self.negotiated_tasks.clear();
+        self.revoke_epoch_evidence();
         self.loader.close();
         self.close_tasks_once();
     }
@@ -1098,9 +1102,20 @@ impl ConfigurationTaskRunner {
             self.failure = err;
         }
         self.state = TaskRunnerState::Failed;
-        self.negotiated_tasks.clear();
+        self.revoke_epoch_evidence();
         self.loader.poison();
         self.close_tasks_once();
+    }
+
+    fn revoke_epoch_evidence(&mut self) {
+        self.negotiated_tasks.clear();
+        self.completed_tasks.clear();
+        self.completed_set.clear();
+        self.current_stage = None;
+        self.in_progress = None;
+        self.config_applied_files.clear();
+        self.config_committed = false;
+        self.negotiated_data_maps.clear();
     }
 
     fn close_tasks_once(&mut self) {
