@@ -73,6 +73,7 @@ No upstream implementation is redistributed.
   in `src/lib.rs`). Does **not** modify `Loader`, the ordered owner, the Horizon
   patch, or either production finish refusal; wiring into the full task graph
   belongs to `GOAL.md` step 18 (`task-order`).
-- Offline synthetic tests only; no Minecraft server was started and no hosted CI
-  run has closed the `config-files` tracker row yet. Tracker remains **46/100;
+- Offline synthetic tests only; no Minecraft server was started. Closed on
+  verified hosted run `48906740172` (commit `93f4c1662bbdca7aef023b0feb35bd773fe47c1e`;
+  see `docs/validation-config-files-hosted.md`). Tracker moves to **51/100;
   CANNOT JOIN.**

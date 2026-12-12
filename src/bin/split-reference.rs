@@ -76,7 +76,11 @@ fn request(line: &str) -> Result<String, String> {
         ["part_decode", body_hex] => {
             let bytes = unhex(body_hex)?;
             let part = Part::decode(&bytes).map_err(|e| e.to_string())?;
-            Ok(format!("{}:{}", marker_byte(part.marker), hex(part.content)))
+            Ok(format!(
+                "{}:{}",
+                marker_byte(part.marker),
+                hex(part.content)
+            ))
         }
         ["split", flow, protocol, limit, original_hex] => {
             let flow = parse_flow(flow)?;
