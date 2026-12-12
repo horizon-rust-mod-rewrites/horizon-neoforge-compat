@@ -66,6 +66,7 @@ struct SharedHostLog {
     fail_config_commit: bool,
     panic_on_enum_commit: bool,
     panic_on_config_clear: bool,
+    panic_on_flag_clear: bool,
     rotate_flag_lifetime: bool,
 }
 
@@ -243,6 +244,9 @@ impl HostFeatureFlagHost for TestFlagHost {
     fn clear_flag_epoch(&mut self, epoch: u64) {
         self.profile.clear_flag_epoch(epoch);
         self.log.borrow_mut().flag_clears.push(epoch);
+        if self.log.borrow().panic_on_flag_clear {
+            panic!("synthetic flag clear_flag_epoch panic");
+        }
     }
 }
 
@@ -2081,4 +2085,163 @@ fn extra_registration_channel_cannot_interleave_during_active_task() {
         ))
     );
     assert_eq!(runner2.state(), TaskRunnerState::Failed);
+}
+
+#[test]
+fn panicking_flag_clear_in_on_outbound_send_failed_still_poisons_and_revokes_all_tasks() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    log.borrow_mut().panic_on_flag_clear = true;
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, true).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+
+    runner.on_outbound_send_failed();
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(runner.split_grant(Phase::Configuration), SplitGrant::None);
+    assert!(runner.negotiated_tasks().is_empty());
+    {
+        let l = log.borrow();
+        assert_eq!(l.flag_clears, vec![1]);
+        assert_eq!(l.config_clears, vec![1]);
+        assert_eq!(l.data_map_clears, vec![1]);
+        assert_eq!(l.enum_clears, vec![1]);
+    }
+}
+
+#[test]
+fn dropping_runner_and_lifecycle_without_close_revokes_all_host_tasks() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    {
+        let mut runner = ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            build_full_bundle(1, &log, false).unwrap(),
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .unwrap();
+        run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+        // Dropped without calling runner.close().
+    }
+    {
+        let l = log.borrow();
+        assert_eq!(l.config_clears, vec![1]);
+        assert_eq!(l.data_map_clears, vec![1]);
+        assert_eq!(l.enum_clears, vec![1]);
+        assert_eq!(l.flag_clears, vec![1]);
+    }
+
+    {
+        let mut lifecycle = TaskOrderLifecycle::new();
+        let e = lifecycle
+            .begin_epoch(
+                MINECRAFT,
+                PROTOCOL,
+                NEOFORGE,
+                |epoch| build_full_bundle(epoch, &log, false),
+                TaskGraphPolicy::default(),
+                200,
+            )
+            .unwrap();
+        assert_eq!(e, 1);
+        // Lifecycle dropped without close_active_epoch().
+    }
+    {
+        let l = log.borrow();
+        assert_eq!(l.config_clears, vec![1, 1]);
+        assert_eq!(l.data_map_clears, vec![1, 1]);
+        assert_eq!(l.enum_clears, vec![1, 1]);
+        assert_eq!(l.flag_clears, vec![1, 1]);
+    }
+}
+
+#[test]
+fn failed_begin_epoch_never_reuses_epoch_id_and_closes_bundle_tasks() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut lifecycle = TaskOrderLifecycle::new();
+
+    // build_bundle(1) constructs real tasks for epoch 1, then ConfigurationTaskRunner::new
+    // fails because extra_registrations includes a loader-owned task channel.
+    let err = lifecycle
+        .begin_epoch(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| {
+                Ok(build_full_bundle(epoch, &log, false)?
+                    .with_extra_registrations(vec![config_files::registration()?]))
+            },
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)));
+    assert!(lifecycle.active().is_none());
+    // Tasks built for failed epoch 1 were closed on drop.
+    {
+        let l = log.borrow();
+        assert_eq!(l.config_clears, vec![1]);
+        assert_eq!(l.data_map_clears, vec![1]);
+        assert_eq!(l.enum_clears, vec![1]);
+        assert_eq!(l.flag_clears, vec![1]);
+    }
+
+    // Next begin_epoch must allocate epoch 2, never reusing epoch 1.
+    let e2 = lifecycle
+        .begin_epoch(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| build_full_bundle(epoch, &log, false),
+            TaskGraphPolicy::default(),
+            200,
+        )
+        .unwrap();
+    assert_eq!(e2, 2);
+}
+
+#[test]
+fn failed_runner_finish_configuration_is_immutable_and_duplicate_sync_start_fails_upfront() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+
+    // Duplicate SyncRegistries start fails upfront before wire dispatch.
+    assert_eq!(
+        runner.receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 140),
+        Err(Error::State("duplicate frozen registry sync start"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // Calling finish_configuration on an already-Failed runner refuses without
+    // mutating runner state or original failure.
+    let err = runner.finish_configuration(999_999).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedTask(_)));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(
+        runner.failure(),
+        Some(&Error::State("duplicate frozen registry sync start"))
+    );
 }

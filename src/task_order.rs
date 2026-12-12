@@ -435,6 +435,38 @@ impl ConfigurationTaskBundle {
     }
 }
 
+impl Drop for ConfigurationTaskBundle {
+    fn drop(&mut self) {
+        // Close any tasks still owned by the bundle (e.g., if runner
+        // construction failed before moving them into ConfigurationTaskRunner).
+        if let Some(t) = &mut self.registry_sync {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.poison_on_close();
+            }));
+        }
+        if let Some(t) = &mut self.config_files {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
+        }
+        if let Some(t) = &mut self.data_maps {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
+        }
+        if let Some(t) = &mut self.extensible_enums {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
+        }
+        if let Some(t) = &mut self.feature_flags {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
+        }
+    }
+}
+
 /// Epoch-scoped, deadline-enforced NeoForge 21.1.248 configuration task-graph
 /// runner owning both [`Loader`] and every installed host-backed task.
 ///
@@ -571,7 +603,8 @@ impl ConfigurationTaskRunner {
         }
 
         // Derive exact channel registrations strictly from installed tasks.
-        let mut registrations = bundle.extra_registrations;
+        let mut bundle = bundle;
+        let mut registrations = std::mem::take(&mut bundle.extra_registrations);
         if bundle.registry_sync.is_some() {
             registrations.extend(registry_sync::registrations()?);
         }
@@ -594,11 +627,11 @@ impl ConfigurationTaskRunner {
             epoch,
             loader,
             policy,
-            registry_sync: bundle.registry_sync,
-            config_files: bundle.config_files,
-            data_maps: bundle.data_maps,
-            extensible_enums: bundle.extensible_enums,
-            feature_flags: bundle.feature_flags,
+            registry_sync: bundle.registry_sync.take(),
+            config_files: bundle.config_files.take(),
+            data_maps: bundle.data_maps.take(),
+            extensible_enums: bundle.extensible_enums.take(),
+            feature_flags: bundle.feature_flags.take(),
             negotiated_tasks: BTreeSet::new(),
             completed_tasks: Vec::new(),
             completed_set: BTreeSet::new(),
@@ -954,7 +987,9 @@ impl ConfigurationTaskRunner {
             return;
         }
         if let Some(flags) = &mut self.feature_flags {
-            flags.on_ack_send_failed();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flags.on_ack_send_failed();
+            }));
         }
         self.poison_internal(Some(Error::State("outbound ack send failed")));
     }
@@ -963,7 +998,10 @@ impl ConfigurationTaskRunner {
     /// Always refuses via [`Loader::finish_configuration`] and poisons/revokes
     /// the epoch; completing the task graph never unlocks play here.
     pub fn finish_configuration(&mut self, now_ms: u64) -> Result<()> {
-        if self.state == TaskRunnerState::Closed {
+        if matches!(
+            self.state,
+            TaskRunnerState::Closed | TaskRunnerState::Failed
+        ) {
             return Err(Error::UnsupportedTask(
                 "configuration finish / play entry is intentionally not implemented".into(),
             ));
@@ -1280,6 +1318,9 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
+        if self.in_progress == Some(ConfigurationTaskId::SyncRegistries) {
+            return Err(Error::State("duplicate frozen registry sync start"));
+        }
         self.validate_task_stage(ConfigurationTaskId::SyncRegistries)?;
         // Validate negotiated clientbound authority & epoch budgets in Loader.
         self.loader.receive(channel, bytes)?;
@@ -1476,6 +1517,12 @@ impl ConfigurationTaskRunner {
     }
 }
 
+impl Drop for ConfigurationTaskRunner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// Monotonic epoch allocator and reconnect/reconfiguration lifecycle manager.
 ///
 /// Guarantees that every reconnect or reconfiguration closes and revokes the
@@ -1536,10 +1583,15 @@ impl TaskOrderLifecycle {
         if self.active.is_some() {
             return Err(Error::State("previous configuration epoch still active"));
         }
+        check_baseline(minecraft, protocol, loader_version)?;
+        policy.deadlines.validate()?;
         let epoch = self.next_epoch;
         let next = epoch
             .checked_add(1)
             .ok_or(Error::Limit("configuration epoch counter"))?;
+        // Advance before handing `epoch` to `build_bundle` so a failed
+        // construction can never reuse an epoch ID already observed by a host.
+        self.next_epoch = next;
         let bundle = build_bundle(epoch)?;
         let runner = ConfigurationTaskRunner::new(
             epoch,
@@ -1550,7 +1602,6 @@ impl TaskOrderLifecycle {
             policy,
             started_ms,
         )?;
-        self.next_epoch = next;
         self.active = Some(runner);
         Ok(epoch)
     }
