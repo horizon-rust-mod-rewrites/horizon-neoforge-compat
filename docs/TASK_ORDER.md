@@ -96,6 +96,7 @@ loader-owned configuration tasks in this exact monotonic order:
   latch) and all default opt-outs (`Loader::new`, companion factory) remain
   completely unchanged. `evaluate_task_graph` returns task-local evidence only,
   never permission to enter play.
-- Offline synthetic tests only; no Minecraft server was started. Tracker
-  remains **60/100; CANNOT JOIN** until exact-source hosted CI closes
-  `task-order`.
+- Offline synthetic tests only; no Minecraft server was started. Closed on
+  verified hosted run `48981374910` (commit `9a524a527a51e9299822db2df7a8ae376088206a`;
+  see `docs/validation-task-order-hosted.md`). Tracker moves to **62/100;
+  CANNOT JOIN.**

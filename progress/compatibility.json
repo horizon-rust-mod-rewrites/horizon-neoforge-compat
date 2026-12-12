@@ -9,9 +9,9 @@
     "horizon": "ae632edf48f6cae3ba52a5c81523ec712488c9cc"
   },
   "last_engine_validation": {
-    "tested_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78",
-    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48959252916",
-    "retained_evidence": "integration/hosted-48959252916-full-check.txt"
+    "tested_sha": "9a524a527a51e9299822db2df7a8ae376088206a",
+    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48981374910",
+    "retained_evidence": "integration/hosted-48981374910-full-check.txt"
   },
   "sections": [
     {
@@ -617,9 +617,34 @@
           "id": "task-order",
           "title": "Complete task ordering and reconnect lifecycle",
           "weight": 2,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-task-order-hosted.md",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            },
+            {
+              "path": "integration/hosted-48981374910-core.txt",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            },
+            {
+              "path": "src/task_order.rs",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            },
+            {
+              "path": "tests/task_order.rs",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            },
+            {
+              "path": "provenance/stock-configuration-21.1.248.json",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            },
+            {
+              "path": "docs/TASK_ORDER.md",
+              "checkpoint_sha": "9a524a527a51e9299822db2df7a8ae376088206a"
+            }
+          ],
           "depends_on": [
             "routing",
             "config-files",
@@ -766,7 +791,7 @@
           "id": "launcher",
           "title": "Usable opt-in launcher/runtime wiring",
           "weight": 2,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Reproducible real entry-point/profile wiring with ownership and cleanup is exercised; not merely a standalone checker/patch. Preserve/renegotiate explicit profile on reconnect, transfer and reconfiguration; no vanilla fallback.",
           "evidence": [],
           "depends_on": [
