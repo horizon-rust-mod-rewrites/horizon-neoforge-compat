@@ -1,9 +1,9 @@
-# Hosted validation for `enums` (`GOAL.md` Step 16 — 51/100 → 54/100)
+# Hosted validation for `enums` (`GOAL.md` Step 16 — 54/100 → 57/100)
 
 - Criterion closed: `enums` (`weight: 3`, `not_started` → `complete`)
-- Overall progress after closing `enums`: **54/100 (`CANNOT JOIN`)**
-- `Required configuration tasks and host behavior` moves to **8/16 (50.0%)** (`data-maps`, `host-flags`, and `task-order` remain open in the tracker).
-- `task-order` remains `blocked` pending `data-maps` and `host-flags` (`GOAL.md` Steps 15 and 17); `launcher` remains `blocked` pending `task-order`.
+- Overall progress after closing `enums`: **57/100 (`CANNOT JOIN`)**
+- `Required configuration tasks and host behavior` moves to **11/16 (68.8%)** (`host-flags` and `task-order` remain open in the tracker).
+- `task-order` remains `blocked` pending `host-flags` (`GOAL.md` Step 17); `launcher` remains `blocked` pending `task-order`.
 - Both production finish refusals (`src/loader.rs::finish_configuration` and `early_configuration.rs::Endpoint::finish`) and default split/flag/enum opt-outs remain in place; no Minecraft server was started or joined.
 
 ## Exact tested commit and run

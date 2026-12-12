@@ -504,9 +504,34 @@
           "id": "data-maps",
           "title": "Registry data-map tasks",
           "weight": 3,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-data-maps-hosted.md",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "integration/hosted-48958436817-core.txt",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "src/data_maps.rs",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "tests/data_maps.rs",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "provenance/data-maps.json",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "docs/DATA_MAPS.md",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            }
+          ],
           "depends_on": []
         },
         {

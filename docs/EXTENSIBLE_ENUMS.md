@@ -115,7 +115,7 @@ wiring belongs to `GOAL.md` step 18, `task-order`):
   production finish refusal.
 - Offline synthetic tests only; no Minecraft server was started. Closed on
   verified hosted run `48959252916` (commit `9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`;
-  see `docs/validation-extensible-enums-hosted.md`). Tracker moves to **54/100;
+  see `docs/validation-extensible-enums-hosted.md`). Tracker moves to **57/100;
   CANNOT JOIN.** Both finish refusals and the default split/flag/enum opt-outs
   remain.
 
