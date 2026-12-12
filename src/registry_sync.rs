@@ -37,7 +37,8 @@
 //! splitting, transport, global epoch allocator, or Horizon content implementation.
 
 use crate::{
-    codec::{Id, Reader, Writer},
+    codec::{Id, Phase, Reader, Writer, MAX_BODY},
+    negotiation::{Direction, Registration},
     registry::Snapshot,
     Error, Result,
 };
@@ -46,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const START_CHANNEL: &str = "neoforge:frozen_registry_sync_start";
 pub const SNAPSHOT_CHANNEL: &str = "neoforge:frozen_registry";
 pub const COMPLETED_CHANNEL: &str = "neoforge:frozen_registry_sync_completed";
+pub const VERSION: &str = "1";
 /// Hard local ceiling for the start list, independent of configurable budgets.
 pub const MAX_SYNC_REGISTRIES: usize = 256;
 
@@ -379,4 +381,54 @@ fn bounded_add(current: usize, added: usize, max: usize, name: &'static str) -> 
         .checked_add(added)
         .filter(|n| *n <= max)
         .ok_or(Error::Limit(name))
+}
+
+/// Exact baseline channel registrations for `SyncRegistries`
+/// (`neoforge:frozen_registry_sync_start`, `neoforge:frozen_registry`,
+/// `neoforge:frozen_registry_sync_completed`, configuration, optional, v1).
+pub fn registrations() -> Result<Vec<Registration>> {
+    fn validate_start(bytes: &[u8]) -> Result<()> {
+        FrozenRegistrySyncStartPayload::decode(bytes)?;
+        Ok(())
+    }
+    fn validate_snapshot(bytes: &[u8]) -> Result<()> {
+        Snapshot::decode(bytes)?;
+        Ok(())
+    }
+    fn validate_completed(bytes: &[u8]) -> Result<()> {
+        FrozenRegistrySyncCompletedPayload::decode(bytes)?;
+        Ok(())
+    }
+    Ok(vec![
+        Registration {
+            phase: Phase::Configuration,
+            id: Id::parse(START_CHANNEL)?,
+            version: VERSION.into(),
+            direction: Direction::Clientbound,
+            optional: true,
+            max_body: MAX_BODY,
+            receive: Some(validate_start),
+            validate_send: None,
+        },
+        Registration {
+            phase: Phase::Configuration,
+            id: Id::parse(SNAPSHOT_CHANNEL)?,
+            version: VERSION.into(),
+            direction: Direction::Clientbound,
+            optional: true,
+            max_body: MAX_BODY,
+            receive: Some(validate_snapshot),
+            validate_send: None,
+        },
+        Registration {
+            phase: Phase::Configuration,
+            id: Id::parse(COMPLETED_CHANNEL)?,
+            version: VERSION.into(),
+            direction: Direction::Bidirectional,
+            optional: true,
+            max_body: 0,
+            receive: Some(validate_completed),
+            validate_send: Some(validate_completed),
+        },
+    ])
 }

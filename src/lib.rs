@@ -17,6 +17,7 @@ pub mod registry_sync;
 pub mod session;
 pub mod setup_failure;
 pub mod split;
+pub mod task_order;
 
 pub const MINECRAFT: &str = "1.21.1";
 pub const PROTOCOL: i32 = 767;

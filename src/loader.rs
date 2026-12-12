@@ -286,6 +286,32 @@ impl Loader {
     pub fn peer_dinnerbone(&self) -> &BTreeSet<Id> {
         &self.peer_dinnerbone
     }
+    pub fn common_version_done(&self) -> bool {
+        !self.failed && self.common_version
+    }
+    pub fn common_register_done(&self) -> bool {
+        !self.failed && self.common_registered
+    }
+    /// Validate an outbound configuration payload against this epoch's
+    /// server-selected serverbound/bidirectional authority. Any failure
+    /// poisons the epoch and revokes grants.
+    pub fn validate_configuration_send(&mut self, channel: &Id, body: &[u8]) -> Result<()> {
+        if self.failed {
+            return Err(Error::State("loader epoch failed"));
+        }
+        self.failed = true;
+        let result = self.negotiation.validate_configuration_send(channel, body);
+        if result.is_ok() {
+            self.failed = false;
+        } else {
+            self.fail_epoch();
+        }
+        result
+    }
+    pub(crate) fn poison(&mut self) {
+        self.failed = true;
+        self.fail_epoch();
+    }
     /// Whole payload body only. Every error is terminal. Outputs are a validated
     /// bounded batch; the host must disconnect if any queued send subsequently fails.
     pub fn receive(&mut self, channel: &str, bytes: &[u8]) -> Result<Vec<Outbound>> {

@@ -1,0 +1,1513 @@
+use horizon_neoforge_compat::{
+    codec::{CommonRegister, CommonVersion, Id, Phase},
+    config_files::{
+        self, ConfigFileHost, ConfigFileLimits, ConfigFilePayload, ConfigFileTask,
+        ConnectionLocality as ConfigLocality, NeoForgeServerConfig,
+        NeoForgeServerConfigCapabilities, NEOFORGE_SERVER_CONFIG,
+    },
+    data_maps::{
+        self, BuiltinDataMapCapabilities, BuiltinDataMapKind, DataMapHost, DataMapKey,
+        DataMapSyncLimits, DataMapTask, KnownRegistryDataMapsPayload,
+        KnownRegistryDataMapsReplyPayload,
+    },
+    extensible_enums::{
+        self, ConnectionLocality as EnumLocality, EnumEntry, ExtensibleEnumData,
+        ExtensibleEnumHost, HostExtensibleEnumTask, NetworkCheck,
+    },
+    feature_flags::{
+        self, EnabledFeatureSource, FeatureFlagData, HostFeatureFlagHost, HostFlagInventoryState,
+        HostFlagOffer, HostFlagProfile, HostFlagTask, ImplementationLifetime,
+    },
+    modded::{
+        ConnectionProtocol, ModdedQuery, ModdedSetup, NetworkChannel, FAILURE_CHANNEL,
+        QUERY_CHANNEL, SETUP_CHANNEL,
+    },
+    negotiation::Direction,
+    registry::Snapshot,
+    registry_sync::{
+        self, FrozenRegistrySyncCompletedPayload, FrozenRegistrySyncStartPayload, RegistrySync,
+        RegistrySyncHost, SyncLimits,
+    },
+    split::{self, SplitGrant},
+    task_order::{
+        ConfigurationTaskBundle, ConfigurationTaskId, ConfigurationTaskRunner, TaskGraphPolicy,
+        TaskOrderDeadlines, TaskOrderLifecycle, TaskRunnerState, MAX_EPOCH_LIFETIME_MS,
+    },
+    Error, Result, MINECRAFT, NEOFORGE, PROTOCOL,
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
+};
+
+fn id(s: &str) -> Id {
+    Id::parse(s).expect("valid identifier")
+}
+
+// ---------------------------------------------------------------------------
+// Shared observable host state for verifying commits, rollbacks, and epoch
+// teardown across reconnects.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct SharedHostLog {
+    registry_commits: Vec<u64>,
+    config_commits: Vec<(u64, BTreeSet<String>)>,
+    config_clears: Vec<u64>,
+    data_map_negotiated: Vec<(u64, BTreeSet<DataMapKey>)>,
+    data_map_clears: Vec<u64>,
+    enum_commits: Vec<u64>,
+    enum_clears: Vec<u64>,
+    flag_commits: Vec<(u64, BTreeSet<Id>)>,
+    flag_clears: Vec<u64>,
+    fail_registry_validate: bool,
+    fail_config_commit: bool,
+    panic_on_enum_commit: bool,
+    rotate_flag_lifetime: bool,
+}
+
+struct TestRegistryHost {
+    supported: BTreeSet<Id>,
+    log: Rc<RefCell<SharedHostLog>>,
+}
+
+impl RegistrySyncHost for TestRegistryHost {
+    type Prepared = BTreeMap<Id, Snapshot>;
+    fn supported_registries(&self) -> Result<&BTreeSet<Id>> {
+        Ok(&self.supported)
+    }
+    fn validate_content(
+        &self,
+        _epoch: u64,
+        snapshots: &BTreeMap<Id, Snapshot>,
+    ) -> Result<Self::Prepared> {
+        if self.log.borrow().fail_registry_validate {
+            return Err(Error::Handler("synthetic registry validation error".into()));
+        }
+        Ok(snapshots.clone())
+    }
+    fn commit_atomically(&mut self, epoch: u64, _prepared: Self::Prepared) -> Result<()> {
+        self.log.borrow_mut().registry_commits.push(epoch);
+        Ok(())
+    }
+}
+
+struct TestConfigHost {
+    known: BTreeSet<String>,
+    caps: NeoForgeServerConfigCapabilities,
+    log: Rc<RefCell<SharedHostLog>>,
+}
+
+impl ConfigFileHost for TestConfigHost {
+    type Prepared = NeoForgeServerConfig;
+    fn known_files(&self) -> Result<&BTreeSet<String>> {
+        Ok(&self.known)
+    }
+    fn validate_config(
+        &self,
+        _epoch: u64,
+        file_name: &str,
+        contents: &[u8],
+    ) -> Result<Self::Prepared> {
+        if file_name != NEOFORGE_SERVER_CONFIG {
+            return Err(Error::UnsupportedTask(file_name.into()));
+        }
+        let parsed = NeoForgeServerConfig::parse_toml(contents)?;
+        parsed.enforce(self.caps)?;
+        Ok(parsed)
+    }
+    fn commit_atomically(
+        &mut self,
+        epoch: u64,
+        prepared: BTreeMap<String, Self::Prepared>,
+    ) -> Result<()> {
+        if self.log.borrow().fail_config_commit {
+            return Err(Error::Handler("synthetic config commit failure".into()));
+        }
+        self.log
+            .borrow_mut()
+            .config_commits
+            .push((epoch, prepared.into_keys().collect()));
+        Ok(())
+    }
+    fn clear_epoch(&mut self, epoch: u64) {
+        self.log.borrow_mut().config_clears.push(epoch);
+    }
+}
+
+struct TestDataMapHost {
+    known: BTreeMap<DataMapKey, bool>,
+    caps: BuiltinDataMapCapabilities,
+    log: Rc<RefCell<SharedHostLog>>,
+}
+
+impl DataMapHost for TestDataMapHost {
+    type Prepared = String;
+    fn known_data_maps(&self) -> Result<&BTreeMap<DataMapKey, bool>> {
+        Ok(&self.known)
+    }
+    fn record_negotiated(&mut self, epoch: u64, negotiated: &BTreeSet<DataMapKey>) -> Result<()> {
+        self.log
+            .borrow_mut()
+            .data_map_negotiated
+            .push((epoch, negotiated.clone()));
+        Ok(())
+    }
+    fn validate_entry(
+        &self,
+        _epoch: u64,
+        _registry_key: &Id,
+        _map_id: &Id,
+        _entry_key: &Id,
+        raw_json: &str,
+    ) -> Result<Self::Prepared> {
+        let _ = &self.caps;
+        Ok(raw_json.to_string())
+    }
+    fn commit_registry_atomically(
+        &mut self,
+        _epoch: u64,
+        _registry_key: Id,
+        _prepared: BTreeMap<Id, BTreeMap<Id, Self::Prepared>>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn clear_epoch(&mut self, epoch: u64) {
+        self.log.borrow_mut().data_map_clears.push(epoch);
+    }
+}
+
+struct TestEnumHost {
+    inventory: BTreeMap<String, EnumEntry>,
+    log: Rc<RefCell<SharedHostLog>>,
+}
+
+impl ExtensibleEnumHost for TestEnumHost {
+    fn local_inventory(&self, _epoch: u64) -> Result<&BTreeMap<String, EnumEntry>> {
+        Ok(&self.inventory)
+    }
+    fn commit_checked_epoch(&mut self, epoch: u64, _remote: &ExtensibleEnumData) -> Result<()> {
+        if self.log.borrow().panic_on_enum_commit {
+            panic!("synthetic enum host panic");
+        }
+        self.log.borrow_mut().enum_commits.push(epoch);
+        Ok(())
+    }
+    fn clear_epoch(&mut self, epoch: u64) {
+        self.log.borrow_mut().enum_clears.push(epoch);
+    }
+}
+
+struct TestFlagHost {
+    profile: HostFlagProfile,
+    rotated_lifetime: ImplementationLifetime,
+    log: Rc<RefCell<SharedHostLog>>,
+}
+
+impl HostFeatureFlagHost for TestFlagHost {
+    fn implementation_lifetime(&self) -> Result<ImplementationLifetime> {
+        if self.log.borrow().rotate_flag_lifetime {
+            Ok(self.rotated_lifetime.clone())
+        } else {
+            self.profile.implementation_lifetime()
+        }
+    }
+    fn flag_inventory(&self) -> HostFlagInventoryState {
+        self.profile.flag_inventory()
+    }
+    fn enforce_empty_restriction(&self, lifetime: &ImplementationLifetime) -> Result<()> {
+        self.profile.enforce_empty_restriction(lifetime)
+    }
+    fn enforce_modded_flag(&self, lifetime: &ImplementationLifetime, flag: &Id) -> Result<()> {
+        self.profile.enforce_modded_flag(lifetime, flag)
+    }
+    fn apply_verified_flags(
+        &mut self,
+        epoch: u64,
+        lifetime: &ImplementationLifetime,
+        flags: &BTreeSet<Id>,
+    ) -> Result<()> {
+        self.profile.apply_verified_flags(epoch, lifetime, flags)?;
+        self.log
+            .borrow_mut()
+            .flag_commits
+            .push((epoch, flags.clone()));
+        Ok(())
+    }
+    fn clear_flag_epoch(&mut self, epoch: u64) {
+        self.profile.clear_flag_epoch(epoch);
+        self.log.borrow_mut().flag_clears.push(epoch);
+    }
+}
+
+fn sample_enum_inventory() -> BTreeMap<String, EnumEntry> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "net.minecraft.world.item.Rarity".into(),
+        EnumEntry {
+            network_check: NetworkCheck::Bidirectional,
+            data: None,
+        },
+    );
+    map
+}
+
+fn sample_data_map_key() -> DataMapKey {
+    BuiltinDataMapKind::Compostables.key().expect("valid key")
+}
+
+fn build_full_bundle(
+    epoch: u64,
+    log: &Rc<RefCell<SharedHostLog>>,
+    include_split: bool,
+) -> Result<ConfigurationTaskBundle> {
+    let reg_host = TestRegistryHost {
+        supported: BTreeSet::from([id("minecraft:block")]),
+        log: Rc::clone(log),
+    };
+    let registry_sync = RegistrySync::new(epoch, reg_host, SyncLimits::default())?;
+
+    let cfg_host = TestConfigHost {
+        known: BTreeSet::from([NEOFORGE_SERVER_CONFIG.into()]),
+        caps: NeoForgeServerConfigCapabilities::default(),
+        log: Rc::clone(log),
+    };
+    let config_files = ConfigFileTask::new(
+        epoch,
+        ConfigLocality::Remote,
+        cfg_host,
+        ConfigFileLimits::default(),
+    )?;
+
+    let caps = BuiltinDataMapCapabilities::new().with_supported(BuiltinDataMapKind::Compostables);
+    let mut known = BTreeMap::new();
+    known.insert(sample_data_map_key(), false);
+    let dm_host = TestDataMapHost {
+        known,
+        caps,
+        log: Rc::clone(log),
+    };
+    let data_maps = DataMapTask::new(epoch, dm_host, DataMapSyncLimits::default())?;
+
+    let enum_host = TestEnumHost {
+        inventory: sample_enum_inventory(),
+        log: Rc::clone(log),
+    };
+    let extensible_enums = HostExtensibleEnumTask::new(epoch, EnumLocality::Remote, enum_host)?;
+
+    let lifetime = ImplementationLifetime::new(MINECRAFT, PROTOCOL, NEOFORGE, "task-order", epoch)?;
+    let rotated =
+        ImplementationLifetime::new(MINECRAFT, PROTOCOL, NEOFORGE, "task-order", epoch + 100)?;
+    let profile = HostFlagProfile::restricted_empty(lifetime.clone());
+    let flag_host = TestFlagHost {
+        profile,
+        rotated_lifetime: rotated,
+        log: Rc::clone(log),
+    };
+    let HostFlagOffer::Active(feature_flags) = HostFlagTask::try_open(epoch, flag_host, lifetime)?
+    else {
+        panic!("expected active host flag task");
+    };
+
+    let mut bundle = ConfigurationTaskBundle::new()
+        .with_registry_sync(registry_sync)
+        .with_config_files(config_files)
+        .with_data_maps(data_maps)
+        .with_extensible_enums(extensible_enums)
+        .with_feature_flags(feature_flags);
+    if include_split {
+        bundle = bundle.with_extra_registrations(vec![split::registration(
+            Phase::Configuration,
+            Direction::Bidirectional,
+        )]);
+    }
+    Ok(bundle)
+}
+
+fn empty_query_bytes() -> Vec<u8> {
+    ModdedQuery {
+        phases: BTreeMap::new(),
+    }
+    .encode()
+    .unwrap()
+}
+
+/// Build a server `neoforge:network` setup selecting every channel offered by
+/// the client in its `neoforge:register` reply (optionally excluding `drop`).
+fn setup_from_query_reply(query_reply: &[u8], drop_channels: &[&str]) -> Vec<u8> {
+    let decoded = ModdedQuery::decode(query_reply).unwrap();
+    let drop_set: BTreeSet<&str> = drop_channels.iter().copied().collect();
+    let mut phases: BTreeMap<ConnectionProtocol, BTreeMap<Id, NetworkChannel>> = BTreeMap::new();
+    for (proto, components) in decoded.phases {
+        let mut selected = BTreeMap::new();
+        for (channel_id, comp) in components {
+            if drop_set.contains(channel_id.as_str()) {
+                continue;
+            }
+            selected.insert(
+                channel_id.clone(),
+                NetworkChannel {
+                    id: comp.id,
+                    chosen_version: comp.version,
+                },
+            );
+        }
+        phases.insert(proto, selected);
+    }
+    ModdedSetup { phases }.encode().unwrap()
+}
+
+fn run_query_and_setup(
+    runner: &mut ConfigurationTaskRunner,
+    drop_channels: &[&str],
+    t_query: u64,
+    t_setup: u64,
+) -> Result<(ModdedQuery, Vec<u8>)> {
+    let q_out = runner.receive(QUERY_CHANNEL, &empty_query_bytes(), t_query)?;
+    assert_eq!(q_out.len(), 1);
+    assert_eq!(q_out[0].channel.as_str(), QUERY_CHANNEL);
+    let offered = ModdedQuery::decode(&q_out[0].body)?;
+    let setup_bytes = setup_from_query_reply(&q_out[0].body, drop_channels);
+    let s_out = runner.receive(SETUP_CHANNEL, &setup_bytes, t_setup)?;
+    assert_eq!(s_out.len(), 1);
+    assert_eq!(s_out[0].channel.as_str(), "minecraft:register");
+    Ok((offered, s_out[0].body.clone()))
+}
+
+fn sync_start_bytes() -> Vec<u8> {
+    FrozenRegistrySyncStartPayload {
+        to_access: vec![id("minecraft:block")],
+    }
+    .encode()
+    .unwrap()
+}
+
+fn block_snapshot_bytes() -> Vec<u8> {
+    Snapshot {
+        registry: id("minecraft:block"),
+        ids: BTreeMap::from([(1, id("minecraft:stone"))]),
+        aliases: BTreeMap::new(),
+    }
+    .encode()
+    .unwrap()
+}
+
+fn sync_completed_bytes() -> Vec<u8> {
+    FrozenRegistrySyncCompletedPayload.encode()
+}
+
+fn common_version_bytes() -> Vec<u8> {
+    CommonVersion { versions: vec![1] }.encode().unwrap()
+}
+
+fn common_register_bytes() -> Vec<u8> {
+    CommonRegister {
+        version: 1,
+        phase: Phase::Play,
+        channels: BTreeSet::new(),
+    }
+    .encode()
+    .unwrap()
+}
+
+fn valid_config_file_bytes() -> Vec<u8> {
+    ConfigFilePayload {
+        file_name: NEOFORGE_SERVER_CONFIG.into(),
+        contents: b"fullBoundingBoxLadders = false\nremoveErroringEntities = false\n".to_vec(),
+    }
+    .encode()
+    .unwrap()
+}
+
+fn valid_data_maps_bytes() -> Vec<u8> {
+    let key = sample_data_map_key();
+    let mut inner = BTreeMap::new();
+    inner.insert(key.id, false);
+    let mut data_maps = BTreeMap::new();
+    data_maps.insert(key.registry, inner);
+    KnownRegistryDataMapsPayload { data_maps }.encode().unwrap()
+}
+
+fn valid_enums_bytes() -> Vec<u8> {
+    ExtensibleEnumData {
+        entries: sample_enum_inventory(),
+    }
+    .encode()
+    .unwrap()
+}
+
+fn valid_flags_bytes() -> Vec<u8> {
+    FeatureFlagData {
+        modded_flags: BTreeSet::new(),
+    }
+    .encode()
+    .unwrap()
+}
+
+fn run_all_seven_tasks(runner: &mut ConfigurationTaskRunner, base_t: u64) {
+    // 1. SyncRegistries
+    let out = runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), base_t)
+        .unwrap();
+    assert!(out.is_empty());
+    let out = runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            base_t + 10,
+        )
+        .unwrap();
+    assert!(out.is_empty());
+    let out = runner
+        .receive(
+            registry_sync::COMPLETED_CHANNEL,
+            &sync_completed_bytes(),
+            base_t + 20,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), registry_sync::COMPLETED_CHANNEL);
+    assert!(out[0].body.is_empty());
+
+    // 2. CommonVersion
+    let out = runner
+        .receive("c:version", &common_version_bytes(), base_t + 30)
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), "c:version");
+
+    // 3. CommonRegister
+    let out = runner
+        .receive("c:register", &common_register_bytes(), base_t + 40)
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), "c:register");
+
+    // 4. SyncConfig (NO client ack)
+    let out = runner
+        .receive(
+            config_files::CHANNEL,
+            &valid_config_file_bytes(),
+            base_t + 50,
+        )
+        .unwrap();
+    assert!(out.is_empty());
+
+    // 5. RegistryDataMapNegotiation (commits SyncConfig atomically first)
+    let out = runner
+        .receive(
+            data_maps::KNOWN_CHANNEL,
+            &valid_data_maps_bytes(),
+            base_t + 60,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), data_maps::REPLY_CHANNEL);
+    let decoded_reply = KnownRegistryDataMapsReplyPayload::decode(&out[0].body).unwrap();
+    assert!(decoded_reply
+        .data_maps
+        .get(&id("minecraft:item"))
+        .is_some_and(|s| s.contains(&id("neoforge:compostables"))));
+
+    // 6. CheckExtensibleEnums
+    let out = runner
+        .receive(
+            extensible_enums::DATA_CHANNEL,
+            &valid_enums_bytes(),
+            base_t + 70,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), extensible_enums::ACK_CHANNEL);
+    assert!(out[0].body.is_empty());
+
+    // 7. CheckFeatureFlags
+    runner
+        .observe_enabled_features(
+            EnabledFeatureSource::PeerUpdateEnabledFeatures,
+            &BTreeSet::from([id("minecraft:vanilla")]),
+            base_t + 75,
+        )
+        .unwrap();
+    let out = runner
+        .receive(
+            feature_flags::DATA_CHANNEL,
+            &valid_flags_bytes(),
+            base_t + 80,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].channel.as_str(), feature_flags::ACK_CHANNEL);
+    assert!(out[0].body.is_empty());
+}
+
+#[test]
+fn full_baseline_task_graph_executes_in_pinned_order_and_production_finish_still_refuses() {
+    // Verify BASELINE_ORDER matches provenance/stock-configuration-21.1.248.json.
+    let provenance = std::fs::read_to_string("provenance/stock-configuration-21.1.248.json")
+        .expect("pinned stock configuration provenance");
+    let expected_names: Vec<&str> = ConfigurationTaskId::BASELINE_ORDER
+        .iter()
+        .map(|t| t.task_name())
+        .collect();
+    let mut last_pos = 0usize;
+    for name in &expected_names {
+        let needle = format!("\"task\": \"{name}\"");
+        let pos = provenance
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {name} in provenance"));
+        assert!(pos > last_pos, "provenance order mismatch for {name}");
+        last_pos = pos;
+    }
+
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let bundle = build_full_bundle(1, &log, true).unwrap();
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle,
+        TaskGraphPolicy::default(),
+        1_000,
+    )
+    .unwrap();
+
+    let (offered, _) = run_query_and_setup(&mut runner, &[], 1_010, 1_020).unwrap();
+    let config_offers = offered
+        .phases
+        .get(&ConnectionProtocol::Configuration)
+        .unwrap();
+    assert!(config_offers.contains_key(&id(registry_sync::START_CHANNEL)));
+    assert!(config_offers.contains_key(&id(config_files::CHANNEL)));
+    assert!(config_offers.contains_key(&id(data_maps::KNOWN_CHANNEL)));
+    assert!(config_offers.contains_key(&id(extensible_enums::DATA_CHANNEL)));
+    assert!(config_offers.contains_key(&id(feature_flags::DATA_CHANNEL)));
+    assert_eq!(
+        runner.split_grant(Phase::Configuration),
+        SplitGrant::Bidirectional
+    );
+
+    run_all_seven_tasks(&mut runner, 1_030);
+
+    let summary = runner.evaluate_task_graph(1_150).unwrap();
+    assert_eq!(summary.epoch(), 1);
+    assert_eq!(
+        summary.completed_tasks(),
+        &ConfigurationTaskId::BASELINE_ORDER
+    );
+    assert!(summary.skipped_optional_tasks().is_empty());
+    assert!(summary
+        .config_applied_files()
+        .contains(NEOFORGE_SERVER_CONFIG));
+    assert!(summary
+        .negotiated_data_maps()
+        .contains(&sample_data_map_key()));
+
+    // Host commits happened in exact order.
+    {
+        let l = log.borrow();
+        assert_eq!(l.registry_commits, vec![1]);
+        assert_eq!(l.config_commits.len(), 1);
+        assert_eq!(l.data_map_negotiated.len(), 1);
+        assert_eq!(l.enum_commits, vec![1]);
+        assert_eq!(l.flag_commits.len(), 1);
+    }
+
+    // Production finish MUST still always refuse and poison/revoke the epoch!
+    let err = runner.finish_configuration(1_160).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedTask(_)));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(runner.split_grant(Phase::Configuration), SplitGrant::None);
+    {
+        let l = log.borrow();
+        assert_eq!(l.config_clears, vec![1]);
+        assert_eq!(l.data_map_clears, vec![1]);
+        assert_eq!(l.enum_clears, vec![1]);
+        assert_eq!(l.flag_clears, vec![1]);
+    }
+}
+
+#[test]
+fn common_tasks_may_be_omitted_together_but_half_done_common_tasks_fail_closed() {
+    // Case A: both c:version and c:register omitted (pong won the race).
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let bundle = build_full_bundle(1, &log, false).unwrap();
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle,
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    // Run SyncRegistries -> skip c:version & c:register -> SyncConfig -> DataMaps -> Enums -> Flags
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            140,
+        )
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::COMPLETED_CHANNEL,
+            &sync_completed_bytes(),
+            150,
+        )
+        .unwrap();
+    runner
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 160)
+        .unwrap();
+    runner
+        .receive(data_maps::KNOWN_CHANNEL, &valid_data_maps_bytes(), 170)
+        .unwrap();
+    runner
+        .receive(extensible_enums::DATA_CHANNEL, &valid_enums_bytes(), 180)
+        .unwrap();
+    runner
+        .receive(feature_flags::DATA_CHANNEL, &valid_flags_bytes(), 190)
+        .unwrap();
+
+    let summary = runner.evaluate_task_graph(200).unwrap();
+    assert_eq!(
+        summary.skipped_optional_tasks(),
+        &BTreeSet::from([
+            ConfigurationTaskId::CommonVersion,
+            ConfigurationTaskId::CommonRegister
+        ])
+    );
+
+    // Case B: c:version done, then SyncConfig arrives without c:register -> fail closed.
+    let log2 = Rc::new(RefCell::new(SharedHostLog::default()));
+    let bundle2 = build_full_bundle(2, &log2, false).unwrap();
+    let mut runner2 = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle2,
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner2,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner2
+        .receive("c:version", &common_version_bytes(), 130)
+        .unwrap();
+    let err = runner2
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 140)
+        .unwrap_err();
+    assert_eq!(
+        err,
+        Error::State("common register task skipped before later task")
+    );
+    assert_eq!(runner2.state(), TaskRunnerState::Failed);
+    assert_eq!(log2.borrow().config_clears, vec![2]);
+
+    // Case C: c:version done, then evaluate_task_graph without c:register -> fail closed.
+    let log3 = Rc::new(RefCell::new(SharedHostLog::default()));
+    let bundle3 = ConfigurationTaskBundle::new();
+    let mut runner3 = ConfigurationTaskRunner::new(
+        3,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle3,
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner3, &[], 110, 120).unwrap();
+    runner3
+        .receive("c:version", &common_version_bytes(), 130)
+        .unwrap();
+    assert!(matches!(
+        runner3.evaluate_task_graph(140),
+        Err(Error::Missing(_))
+    ));
+    let _ = log3;
+}
+
+#[test]
+fn out_of_order_and_interleaved_tasks_fail_closed_without_silent_ack() {
+    // 1. Task before neoforge:network setup.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    assert!(matches!(
+        runner.receive("c:version", &common_version_bytes(), 110),
+        Err(Error::State(_))
+    ));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // 2. c:register before c:version.
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    assert_eq!(
+        runner.receive("c:register", &common_register_bytes(), 130),
+        Err(Error::State("common register before common version"))
+    );
+
+    // 3. Interleaved task during multi-packet SyncRegistries.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.receive("c:version", &common_version_bytes(), 140),
+        Err(Error::State("interleaved task during SyncRegistries"))
+    );
+    assert!(log.borrow().registry_commits.is_empty());
+    assert_eq!(log.borrow().config_clears, vec![1]);
+
+    // 4. Skipping negotiated CheckExtensibleEnums and jumping straight to CheckFeatureFlags.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            config_files::CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    assert_eq!(
+        runner.receive(feature_flags::DATA_CHANNEL, &valid_flags_bytes(), 130),
+        Err(Error::State("earlier configuration task skipped"))
+    );
+    assert!(log.borrow().flag_commits.is_empty());
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+
+    // 5. Backward jump: config_file arriving after DataMapNegotiation.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive(data_maps::KNOWN_CHANNEL, &valid_data_maps_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.receive(config_files::CHANNEL, &valid_config_file_bytes(), 140),
+        Err(Error::State("duplicate configuration task"))
+    );
+}
+
+#[test]
+fn duplicate_tasks_and_bootstrap_fail_closed_without_silent_ack() {
+    // Duplicate query.
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    runner
+        .receive(QUERY_CHANNEL, &empty_query_bytes(), 110)
+        .unwrap();
+    assert_eq!(
+        runner.receive(QUERY_CHANNEL, &empty_query_bytes(), 120),
+        Err(Error::State("duplicate or out-of-order modded query"))
+    );
+
+    // Duplicate each task in the full baseline graph.
+    for dup_channel in [
+        registry_sync::START_CHANNEL,
+        "c:version",
+        "c:register",
+        data_maps::KNOWN_CHANNEL,
+        extensible_enums::DATA_CHANNEL,
+        feature_flags::DATA_CHANNEL,
+    ] {
+        let log = Rc::new(RefCell::new(SharedHostLog::default()));
+        let mut runner = ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            build_full_bundle(1, &log, false).unwrap(),
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .unwrap();
+        run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+        run_all_seven_tasks(&mut runner, 130);
+        let payload = match dup_channel {
+            registry_sync::START_CHANNEL => sync_start_bytes(),
+            "c:version" => common_version_bytes(),
+            "c:register" => common_register_bytes(),
+            data_maps::KNOWN_CHANNEL => valid_data_maps_bytes(),
+            extensible_enums::DATA_CHANNEL => valid_enums_bytes(),
+            feature_flags::DATA_CHANNEL => valid_flags_bytes(),
+            _ => unreachable!(),
+        };
+        let err = runner.receive(dup_channel, &payload, 300).unwrap_err();
+        assert!(
+            matches!(err, Error::State(_)),
+            "expected State error for duplicate {dup_channel}, got {err:?}"
+        );
+        assert_eq!(runner.state(), TaskRunnerState::Failed);
+        assert_eq!(log.borrow().flag_clears, vec![1]);
+    }
+
+    // Duplicate config filename during SyncConfig.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 130)
+        .unwrap();
+    assert!(matches!(
+        runner.receive(config_files::CHANNEL, &valid_config_file_bytes(), 140),
+        Err(Error::Duplicate(_))
+    ));
+    assert!(log.borrow().config_commits.is_empty());
+    assert_eq!(log.borrow().config_clears, vec![1]);
+}
+
+#[test]
+fn partial_channel_group_setup_and_missing_required_tasks_fail_closed() {
+    for dropped in [
+        registry_sync::COMPLETED_CHANNEL,
+        data_maps::REPLY_CHANNEL,
+        extensible_enums::ACK_CHANNEL,
+        feature_flags::ACK_CHANNEL,
+    ] {
+        let log = Rc::new(RefCell::new(SharedHostLog::default()));
+        let mut runner = ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            build_full_bundle(1, &log, false).unwrap(),
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .unwrap();
+        let err = run_query_and_setup(&mut runner, &[dropped], 110, 120).unwrap_err();
+        assert!(
+            matches!(err, Error::Missing(_)),
+            "expected Missing for partial group dropping {dropped}, got {err:?}"
+        );
+        assert_eq!(runner.state(), TaskRunnerState::Failed);
+        assert_eq!(log.borrow().flag_clears, vec![1]);
+    }
+
+    // Required task missing an installed host fails at construction.
+    let policy = TaskGraphPolicy {
+        deadlines: TaskOrderDeadlines::default(),
+        required_tasks: BTreeSet::from([ConfigurationTaskId::CheckExtensibleEnums]),
+    };
+    assert!(matches!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            ConfigurationTaskBundle::new(),
+            policy.clone(),
+            100,
+        ),
+        Err(Error::Missing(_))
+    ));
+
+    // Required task not negotiated by server fails setup atomically.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        policy,
+        100,
+    )
+    .unwrap();
+    let err = run_query_and_setup(
+        &mut runner,
+        &[
+            extensible_enums::DATA_CHANNEL,
+            extensible_enums::ACK_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Missing(_)));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+}
+
+#[test]
+fn required_handler_failures_and_panics_poison_epoch_and_revoke_all_tasks_without_ack() {
+    // 1. RegistrySyncHost validation failure -> no ack, all hosts revoked.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    log.borrow_mut().fail_registry_validate = true;
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            140,
+        )
+        .unwrap();
+    assert!(matches!(
+        runner.receive(
+            registry_sync::COMPLETED_CHANNEL,
+            &sync_completed_bytes(),
+            150
+        ),
+        Err(Error::Handler(_))
+    ));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert!(log.borrow().registry_commits.is_empty());
+    assert_eq!(log.borrow().config_clears, vec![1]);
+    assert_eq!(log.borrow().data_map_clears, vec![1]);
+    assert_eq!(log.borrow().enum_clears, vec![1]);
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+
+    // 2. ConfigFileHost commit failure when advancing to DataMaps -> no DataMap reply.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    log.borrow_mut().fail_config_commit = true;
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 130)
+        .unwrap();
+    assert!(matches!(
+        runner.receive(data_maps::KNOWN_CHANNEL, &valid_data_maps_bytes(), 140),
+        Err(Error::Handler(_))
+    ));
+    assert!(log.borrow().data_map_negotiated.is_empty());
+    assert_eq!(log.borrow().config_clears, vec![2]);
+
+    // 3. Unwinding panic in enum host commit -> RunnerPoisonGuard poisons & revokes all.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    log.borrow_mut().panic_on_enum_commit = true;
+    let mut runner = ConfigurationTaskRunner::new(
+        3,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(3, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            config_files::CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        let _ = runner.receive(extensible_enums::DATA_CHANNEL, &valid_enums_bytes(), 130);
+    }));
+    assert!(caught.is_err());
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(log.borrow().enum_clears, vec![3]);
+    assert_eq!(log.borrow().flag_clears, vec![3]);
+    // Poisoned epoch cannot retry.
+    assert!(matches!(
+        runner.receive(feature_flags::DATA_CHANNEL, &valid_flags_bytes(), 140),
+        Err(Error::State(_))
+    ));
+
+    // 4. HostFlagTask post-check lifetime rotation fails evaluate_task_graph.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        4,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(4, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    run_all_seven_tasks(&mut runner, 130);
+    log.borrow_mut().rotate_flag_lifetime = true;
+    assert_eq!(
+        runner.evaluate_task_graph(300),
+        Err(Error::State(
+            "feature flags no longer checked or host lifetime rotated"
+        ))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+}
+
+#[test]
+fn uninstalled_and_unnegotiated_tasks_never_offer_and_fail_closed() {
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    let (offered, _) = run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    assert!(offered.phases.is_empty());
+
+    // Dinnerbone announcement never grants task authority.
+    let register_body = horizon_neoforge_compat::codec::encode_dinnerbone(&BTreeSet::from([id(
+        extensible_enums::DATA_CHANNEL,
+    )]))
+    .unwrap();
+    runner
+        .receive("minecraft:register", &register_body, 125)
+        .unwrap();
+
+    // Uninstalled task payload is refused terminally.
+    assert!(matches!(
+        runner.receive(extensible_enums::DATA_CHANNEL, &valid_enums_bytes(), 130),
+        Err(Error::UnsupportedTask(_))
+    ));
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // Raw neoforge:split is always refused.
+    let mut runner2 = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner2, &[], 110, 120).unwrap();
+    assert!(matches!(
+        runner2.receive(split::CHANNEL, &[0x01], 130),
+        Err(Error::State(_))
+    ));
+}
+
+#[test]
+fn timeouts_epoch_lifetime_and_clock_rollback_fail_closed_and_control_packets_never_extend() {
+    // Invalid deadlines fail closed at construction.
+    assert!(TaskOrderDeadlines {
+        epoch_lifetime_ms: 0,
+        task_timeout_ms: 10,
+    }
+    .validate()
+    .is_err());
+    assert!(TaskOrderDeadlines {
+        epoch_lifetime_ms: 100,
+        task_timeout_ms: 200,
+    }
+    .validate()
+    .is_err());
+    assert!(TaskOrderDeadlines {
+        epoch_lifetime_ms: MAX_EPOCH_LIFETIME_MS + 1,
+        task_timeout_ms: 100,
+    }
+    .validate()
+    .is_err());
+
+    let policy = TaskGraphPolicy {
+        deadlines: TaskOrderDeadlines {
+            epoch_lifetime_ms: 1_000,
+            task_timeout_ms: 300,
+        },
+        required_tasks: BTreeSet::new(),
+    };
+
+    // 1. Control packets (minecraft:register) never extend per-task timeout.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        policy.clone(),
+        1_000,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 1_050, 1_100).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 1_150)
+        .unwrap();
+    let ctrl =
+        horizon_neoforge_compat::codec::encode_dinnerbone(&BTreeSet::from([id("example:ctrl")]))
+            .unwrap();
+    runner.receive("minecraft:register", &ctrl, 1_350).unwrap();
+    // 1_450 - 1_150 == 300 >= task_timeout_ms, despite minecraft:register at 1_350!
+    assert_eq!(
+        runner.poll_deadlines(1_450),
+        Err(Error::State("configuration task timeout"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+
+    // 2. Absolute epoch lifetime expires even with steady task progress.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        policy.clone(),
+        1_000,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 1_200, 1_400).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 1_600)
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            1_800,
+        )
+        .unwrap();
+    // 2_000 - 1_000 == 1_000 >= epoch_lifetime_ms, even though step delta is only 200 < 300!
+    assert_eq!(
+        runner.receive(
+            registry_sync::COMPLETED_CHANNEL,
+            &sync_completed_bytes(),
+            2_000
+        ),
+        Err(Error::State("configuration epoch lifetime exceeded"))
+    );
+    assert!(log.borrow().registry_commits.is_empty());
+    assert_eq!(log.borrow().config_clears, vec![2]);
+
+    // 3. Clock rollback fails closed.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        3,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(3, &log, false).unwrap(),
+        policy,
+        1_000,
+    )
+    .unwrap();
+    runner.poll_deadlines(1_100).unwrap();
+    assert_eq!(
+        runner.poll_deadlines(1_099),
+        Err(Error::State("task order clock moved backwards"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(log.borrow().flag_clears, vec![3]);
+}
+
+#[test]
+fn outbound_send_failure_and_setup_failure_revoke_all_tasks_and_grants() {
+    // 1. Outbound send failure revokes all tasks and split grants.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, true).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    run_all_seven_tasks(&mut runner, 130);
+    runner.on_outbound_send_failed();
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(runner.split_grant(Phase::Configuration), SplitGrant::None);
+    assert!(runner.evaluate_task_graph(250).is_err());
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+    assert_eq!(log.borrow().enum_clears, vec![1]);
+
+    // 2. SetupFailure retains diagnostics until close(), then discards them.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    runner
+        .receive(QUERY_CHANNEL, &empty_query_bytes(), 110)
+        .unwrap();
+    let failure_body = b"\x01\x08demo:bad\x08\x00\x03bad";
+    assert_eq!(
+        runner.receive(FAILURE_CHANNEL, failure_body, 120),
+        Err(Error::SetupFailed)
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert!(runner.setup_failure().is_some());
+    assert_eq!(log.borrow().flag_clears, vec![2]);
+    runner.close();
+    assert_eq!(runner.state(), TaskRunnerState::Closed);
+    assert!(runner.setup_failure().is_none());
+    // Close is idempotent (clear_epoch called at most once).
+    runner.close();
+    assert_eq!(log.borrow().flag_clears, vec![2]);
+}
+
+#[test]
+fn reconnect_and_reconfiguration_lifecycle_resets_epochs_cleanly_with_zero_leakage() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut lifecycle = TaskOrderLifecycle::new();
+
+    // Epoch 1: fails mid-configuration on out-of-order task.
+    let e1 = lifecycle
+        .begin_epoch(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| build_full_bundle(epoch, &log, true),
+            TaskGraphPolicy::default(),
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(e1, 1);
+
+    // Starting another epoch while epoch 1 is active must refuse.
+    assert_eq!(
+        lifecycle.begin_epoch(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| build_full_bundle(epoch, &log, true),
+            TaskGraphPolicy::default(),
+            1_010,
+        ),
+        Err(Error::State("previous configuration epoch still active"))
+    );
+
+    {
+        let r1 = lifecycle.active_mut().unwrap();
+        run_query_and_setup(r1, &[], 1_010, 1_020).unwrap();
+        assert_eq!(
+            r1.split_grant(Phase::Configuration),
+            SplitGrant::Bidirectional
+        );
+        assert!(r1
+            .receive(feature_flags::DATA_CHANNEL, &valid_flags_bytes(), 1_030)
+            .is_err());
+        assert_eq!(r1.state(), TaskRunnerState::Failed);
+    }
+
+    // Reconnect -> tears down Epoch 1, allocates Epoch 2 with zero leakage.
+    let e2 = lifecycle
+        .reconnect(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| build_full_bundle(epoch, &log, false),
+            TaskGraphPolicy::default(),
+            2_000,
+        )
+        .unwrap();
+    assert_eq!(e2, 2);
+    assert_eq!(lifecycle.closed_epochs(), 1);
+    {
+        let r2 = lifecycle.active_mut().unwrap();
+        assert_eq!(r2.state(), TaskRunnerState::AwaitQuery);
+        assert_eq!(r2.split_grant(Phase::Configuration), SplitGrant::None);
+        assert!(r2.completed_tasks().is_empty());
+        run_query_and_setup(r2, &[], 2_010, 2_020).unwrap();
+        run_all_seven_tasks(r2, 2_030);
+        let summary = r2.evaluate_task_graph(2_200).unwrap();
+        assert_eq!(summary.epoch(), 2);
+        assert_eq!(
+            summary.completed_tasks(),
+            &ConfigurationTaskId::BASELINE_ORDER
+        );
+    }
+
+    // Reconfiguration -> tears down Epoch 2 cleanly, allocates Epoch 3.
+    let e3 = lifecycle
+        .reconnect(
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            |epoch| build_full_bundle(epoch, &log, true),
+            TaskGraphPolicy::default(),
+            3_000,
+        )
+        .unwrap();
+    assert_eq!(e3, 3);
+    assert_eq!(lifecycle.closed_epochs(), 2);
+    assert_eq!(lifecycle.close_active_epoch(), Some(3));
+    assert_eq!(lifecycle.closed_epochs(), 3);
+    assert!(lifecycle.active().is_none());
+
+    // Every single epoch (1, 2, 3) had clear_epoch called exactly once!
+    let l = log.borrow();
+    assert_eq!(l.config_clears, vec![1, 2, 3]);
+    assert_eq!(l.data_map_clears, vec![1, 2, 3]);
+    assert_eq!(l.enum_clears, vec![1, 2, 3]);
+    assert_eq!(l.flag_clears, vec![1, 2, 3]);
+}
+
+#[test]
+fn task_epoch_mismatch_refuses_before_constructing_runner() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    // Bundle built for epoch 99, runner constructed for epoch 1 -> refused.
+    let bundle = build_full_bundle(99, &log, false).unwrap();
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            bundle,
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .err(),
+        Some(Error::State("registry sync task epoch mismatch"))
+    );
+}
