@@ -1,10 +1,10 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 48% (48/100 points).**
+**Evidence-backed checklist completion: 51% (51/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
-Updated: 2026-12-11. Rubric: v1.
+Updated: 2026-12-12. Rubric: v1.
 
 ## What this percentage means
 
@@ -17,8 +17,8 @@ Updated: 2026-12-11. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `9f38a483f7a71dc25b0c8ce8285b3c8b7625a373`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48773459781); [retained selected-engine evidence](integration/hosted-48773459781-full-check.txt).
+- Tested source SHA: `93f4c1662bbdca7aef023b0feb35bd773fe47c1e`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48906740172); [retained selected-engine evidence](integration/hosted-48906740172-full-check.txt).
 - See the exact checkpoint evidence for executed suites and counts. Retained bounded log tails are labelled as such, not complete artifacts. Selected engine suites are not all upstream tests; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
@@ -29,7 +29,7 @@ Updated: 2026-12-11. Rubric: v1.
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
 | Ordered production transport and split support | 20 / 20 | 100.0% |
-| Required configuration tasks and host behavior | 2 / 16 | 12.5% |
+| Required configuration tasks and host behavior | 5 / 16 | 31.2% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
 | Isolated live interoperability and completion proof | 0 / 10 | 0.0% |
@@ -76,7 +76,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | --- | ---: | --- | --- |
 | `staging` — Registry staging and semantic commit barrier | 1 | complete | Bounded epoch staging and mandatory semantic validation/atomic commit barriers pass synthetic-host tests; no real content host claimed. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [tests/registry_sync.rs](tests/registry_sync.rs) (checkpoint `fb0294b`) |
 | `flag-primitive` — Opt-in feature-flag equality primitive | 1 | complete | Bounded equality and negotiated data/ack task routing tests pass; default stays off without genuine host inventory. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [tests/feature_flags_loader.rs](tests/feature_flags_loader.rs) (checkpoint `fb0294b`) |
-| `config-files` — Config-file task and enforced host config | 3 | not started | Exact bounded config task codecs/order and actual host enforcement/ack behavior are independently tested, with explicit refusal for unsupported semantics. No completion evidence yet. |
+| `config-files` — Config-file task and enforced host config | 3 | complete | Exact bounded config task codecs/order and actual host enforcement/ack behavior are independently tested, with explicit refusal for unsupported semantics. Evidence: [docs/validation-config-files-hosted.md](docs/validation-config-files-hosted.md) (checkpoint `93f4c16`); [integration/hosted-48906740172-core.txt](integration/hosted-48906740172-core.txt) (checkpoint `93f4c16`); [src/config_files.rs](src/config_files.rs) (checkpoint `93f4c16`); [tests/config_files.rs](tests/config_files.rs) (checkpoint `93f4c16`); [provenance/config-files.json](provenance/config-files.json) (checkpoint `93f4c16`); [docs/CONFIG_FILES.md](docs/CONFIG_FILES.md) (checkpoint `93f4c16`) |
 | `data-maps` — Registry data-map tasks | 3 | not started | Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested. No completion evidence yet. |
 | `enums` — Extensible-enum task | 3 | not started | Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory. No completion evidence yet. |
 | `host-flags` — Host-owned implemented-feature inventory | 3 | not started | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. No completion evidence yet. |
@@ -133,6 +133,8 @@ Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the olde
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-12, rubric v1: `config-files` moves to complete after verifying successful exact-source hosted run 48906740172 (`93f4c1662bbdca7aef023b0feb35bd773fe47c1e`, PR #17 formatting `src/bin/split-reference.rs:76` on top of PR #16 merge `36f20d8c`, artifact digest verified against GitHub: `sha256:24c859bd79745fa4f9b9b2e067dff8c4d5326336fa6d82694fff3b06039d4bb8`). Both jobs (`companion-preflight` 16s, `full-integration` 14m10s) and all core/full-integration suites passed (`tests/config_files.rs` 14/14 in both debug and release, `37` isolated companion / `32` bridge / `13` early-config / `73` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `25` protocol-framing / `8` command-tree / `4` attribute tests; `18` patch structure tests). `Required configuration tasks and host behavior` reaches 5/16 (31.2%). **48% → 51% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: GOAL Steps 15–17 (`data-maps`, `enums`, `host-flags`, parallel).
 
 - 2026-12-11, rubric v1: `java-split` moves to complete after executing the pinned Java 21 / official Minecraft 1.21.1 / source-extracted NeoForge 21.1.248 split differential suite against the release `split-reference` binary (`4eab2df0edacc292c601e36ac950130c50f80387`). Passed 8 upstream `CompressionDecoder`/`determineMaxPayloadSize` threshold checks, 95 `SplitPacketPayload.STREAM_CODEC` round-trips, 2 literal wire anchors, 84 Rust-to-Java cases (58 multi-part), 38 Java-to-Rust cases (26 multi-part, 24 exact part-for-part wire matches), consecutive back-to-back reassembly in both directions, 283 shared malformed/truncation rejections, 14 explicitly classified policy/allocator divergences, 13 Rust writer boundary refusals, and 256 smoke inputs. `Ordered production transport and split support` reaches 20/20 (100.0%). **46% → 48% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: GOAL Steps 14–17 starting with Step 14 (`config-files`).
 
