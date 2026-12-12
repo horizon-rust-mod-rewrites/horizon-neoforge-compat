@@ -191,6 +191,19 @@ impl ContentDomain {
             _ => Self::Custom(id.clone()),
         }
     }
+
+    /// Reject `Custom(id)` domains that shadow a built-in domain variant so
+    /// `ContentDomain::from_registry_id(&domain.registry_id()?) == domain` always holds.
+    pub fn validate(&self) -> Result<()> {
+        if let Self::Custom(id) = self {
+            if !matches!(Self::from_registry_id(id), Self::Custom(_)) {
+                return Err(Error::Invalid(
+                    "custom content domain shadows built-in domain",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Wire direction of a host packet path that consumes published content mappings.
@@ -424,6 +437,7 @@ impl SupportedRegistrySpec {
     }
 
     fn validate(&self, limits: &ContentTransactionLimits) -> Result<usize> {
+        self.domain.validate()?;
         let reg_id = self.registry_id()?;
         if self.entries.len() > limits.max_entries_per_registry {
             return Err(Error::Limit("content entries per registry"));
@@ -815,6 +829,7 @@ pub trait ContentPacketPathConsumer {
     fn stage(&mut self, epoch: u64, table: &PublishedRegistryTable) -> Result<()>;
     fn activate(&mut self, epoch: u64) -> Result<()>;
     fn rollback(&mut self, epoch: u64);
+    fn finalize_commit(&mut self, _epoch: u64) {}
     fn revoke_epoch(&mut self, epoch: u64);
     fn active_epoch(&self) -> Option<u64>;
 }
@@ -917,13 +932,17 @@ impl ContentPacketPathConsumer for PacketPathEndpoint {
     }
 
     fn activate(&mut self, epoch: u64) -> Result<()> {
+        match self.staged.as_ref() {
+            None => return Err(Error::State("no staged table to activate")),
+            Some(staged) if staged.epoch() != epoch => {
+                return Err(Error::State("activate epoch mismatch"));
+            }
+            Some(_) => {}
+        }
         let staged = self
             .staged
             .take()
             .ok_or(Error::State("no staged table to activate"))?;
-        if staged.epoch() != epoch {
-            return Err(Error::State("activate epoch mismatch"));
-        }
         let previous = self.active.replace(staged);
         self.rollback_backup = Some((epoch, previous));
         Ok(())
@@ -942,6 +961,16 @@ impl ContentPacketPathConsumer for PacketPathEndpoint {
             }
         } else if self.active.as_ref().is_some_and(|t| t.epoch() == epoch) {
             self.active = None;
+        }
+    }
+
+    fn finalize_commit(&mut self, epoch: u64) {
+        if self
+            .rollback_backup
+            .as_ref()
+            .is_some_and(|(e, _)| *e == epoch)
+        {
+            self.rollback_backup = None;
         }
     }
 
@@ -1024,6 +1053,7 @@ impl<'a> CommitRollbackGuard<'a> {
     }
 
     fn record_touched(&mut self, path: PacketPath) {
+        self.host.touched_epochs.insert(self.epoch);
         if !self.touched.contains(&path) {
             self.touched.push(path);
         }
@@ -1066,6 +1096,7 @@ pub struct ContentTransactionHost {
     state: ContentTransactionState,
     failure: Option<Error>,
     active_snapshot: Option<PublishedContentSnapshot>,
+    touched_epochs: BTreeSet<u64>,
     revoked_epochs: BTreeSet<u64>,
 }
 
@@ -1080,6 +1111,7 @@ impl ContentTransactionHost {
             state: ContentTransactionState::Ready,
             failure: None,
             active_snapshot: None,
+            touched_epochs: BTreeSet::new(),
             revoked_epochs: BTreeSet::new(),
         }
     }
@@ -1122,6 +1154,7 @@ impl ContentTransactionHost {
             state: ContentTransactionState::Ready,
             failure: None,
             active_snapshot: None,
+            touched_epochs: BTreeSet::new(),
             revoked_epochs: BTreeSet::new(),
         })
     }
@@ -1178,8 +1211,10 @@ impl ContentTransactionHost {
         self.current_lifetime = Some(new_lifetime);
         if changed {
             if let Some(snap) = self.active_snapshot.take() {
-                self.revoke_consumers_for_epoch(snap.epoch());
-                self.revoked_epochs.insert(snap.epoch());
+                let epoch = snap.epoch();
+                self.touched_epochs.remove(&epoch);
+                self.revoke_consumers_for_epoch(epoch);
+                self.revoked_epochs.insert(epoch);
             }
             self.state = ContentTransactionState::Poisoned;
             self.failure = Some(Error::State("content lifetime rotated"));
@@ -1191,6 +1226,7 @@ impl ContentTransactionHost {
     pub fn close(&mut self) {
         if let Some(snap) = self.active_snapshot.take() {
             let epoch = snap.epoch();
+            self.touched_epochs.remove(&epoch);
             self.revoke_consumers_for_epoch(epoch);
             self.revoked_epochs.insert(epoch);
         }
@@ -1200,15 +1236,20 @@ impl ContentTransactionHost {
     }
 
     /// Revoke a specific epoch at most once across all bound consumers.
+    ///
+    /// Epochs that were never staged or activated (for example, pre-commit
+    /// validation refusals) are marked revoked on the host without fanning out
+    /// `revoke_epoch` to untouched consumers.
     pub fn revoke_epoch(&mut self, epoch: u64) {
-        if self.revoked_epochs.insert(epoch) {
-            self.revoke_consumers_for_epoch(epoch);
-        }
-        if self
+        let was_active = self
             .active_snapshot
             .as_ref()
-            .is_some_and(|snap| snap.epoch() == epoch)
-        {
+            .is_some_and(|snap| snap.epoch() == epoch);
+        let was_touched = self.touched_epochs.remove(&epoch);
+        if self.revoked_epochs.insert(epoch) && (was_active || was_touched) {
+            self.revoke_consumers_for_epoch(epoch);
+        }
+        if was_active {
             self.active_snapshot = None;
         }
         if self.state != ContentTransactionState::Poisoned {
@@ -1478,9 +1519,14 @@ impl RegistrySyncHost for ContentTransactionHost {
 
         // Phase 1: stage every bound inbound and outbound consumer.
         for (path, reg_id) in &bindings {
-            let table = tables
-                .get(reg_id)
-                .ok_or(Error::State("prepared table missing during stage"))?;
+            let table = match tables.get(reg_id) {
+                Some(table) => table,
+                None => {
+                    let err = Error::State("prepared table missing during stage");
+                    guard.host.failure = Some(err.clone());
+                    return Err(err);
+                }
+            };
             if guard.host.consumers.contains_key(path) {
                 guard.record_touched(path.clone());
             }
@@ -1522,6 +1568,9 @@ impl RegistrySyncHost for ContentTransactionHost {
         });
         guard.host.state = ContentTransactionState::Published;
         guard.disarm();
+        for consumer in self.consumers.values_mut() {
+            consumer.finalize_commit(batch_epoch);
+        }
         Ok(())
     }
 

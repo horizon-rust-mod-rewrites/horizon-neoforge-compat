@@ -218,6 +218,10 @@ impl ContentPacketPathConsumer for ObservableEndpoint {
         s.endpoint.rollback(epoch);
     }
 
+    fn finalize_commit(&mut self, epoch: u64) {
+        self.inner.borrow_mut().endpoint.finalize_commit(epoch);
+    }
+
     fn revoke_epoch(&mut self, epoch: u64) {
         let mut s = self.inner.borrow_mut();
         s.revoke_calls.push(epoch);
@@ -908,6 +912,7 @@ fn validation_refusals_never_touch_consumers() {
         for ep in fixture.all_endpoints() {
             assert_eq!(ep.stage_calls(), 0);
             assert_eq!(ep.activate_calls(), 0);
+            assert!(ep.revoke_calls().is_empty());
             assert_eq!(ep.active_epoch(), None);
         }
     }
@@ -947,6 +952,8 @@ fn validation_refusals_never_touch_consumers() {
         ));
         for ep in fixture.all_endpoints() {
             assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.activate_calls(), 0);
+            assert!(ep.revoke_calls().is_empty());
             assert_eq!(ep.active_epoch(), None);
         }
     }
@@ -987,6 +994,8 @@ fn validation_refusals_never_touch_consumers() {
         ));
         for ep in fixture.all_endpoints() {
             assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.activate_calls(), 0);
+            assert!(ep.revoke_calls().is_empty());
             assert_eq!(ep.active_epoch(), None);
         }
     }
@@ -1026,6 +1035,8 @@ fn validation_refusals_never_touch_consumers() {
         ));
         for ep in fixture.all_endpoints() {
             assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.activate_calls(), 0);
+            assert!(ep.revoke_calls().is_empty());
             assert_eq!(ep.active_epoch(), None);
         }
     }
@@ -1396,4 +1407,147 @@ fn task_order_runner_commits_content_and_revokes_on_later_stage_failure_and_reco
     // Dropping the runner does not double-revoke epoch 1.
     drop(runner);
     assert_eq!(fixture.block_in.revoke_calls(), vec![1]);
+}
+
+#[test]
+fn custom_domain_shadowing_builtin_is_refused() {
+    let shadowed = ContentDomain::Custom(Id::parse("minecraft:item").expect("id"));
+    assert!(matches!(shadowed.validate(), Err(Error::Invalid(_))));
+
+    let spec = SupportedRegistrySpec::new(
+        shadowed.clone(),
+        true,
+        [
+            PacketPath::new(
+                shadowed.clone(),
+                PacketDirection::Inbound,
+                "horizon:item_in",
+            )
+            .expect("path"),
+            PacketPath::new(shadowed, PacketDirection::Outbound, "horizon:item_out").expect("path"),
+        ],
+        [ContentEntrySpec::both_ways("minecraft:stone", 1, 0x1111, "item:stone").expect("entry")],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+
+    let life = ContentLifetime::baseline(1, "shadow-check").expect("lifetime");
+    let err = SupportedContentInventory::new(life, ContentTransactionLimits::default(), vec![spec])
+        .expect_err("Custom domain shadowing built-in minecraft:item must fail");
+    assert!(matches!(err, Error::Invalid(_)));
+
+    // Genuine non-builtin custom domain remains valid.
+    let genuine_custom = ContentDomain::Custom(Id::parse("create:contraption_type").expect("id"));
+    assert!(genuine_custom.validate().is_ok());
+}
+
+#[test]
+fn packet_path_endpoint_mismatched_activate_and_rollback_to_prior_epoch() {
+    let life = ContentLifetime::baseline(1, "endpoint-rollback").expect("lifetime");
+    let in_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Inbound,
+        "horizon:item_in",
+    )
+    .expect("path");
+    let out_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Outbound,
+        "horizon:item_out",
+    )
+    .expect("path");
+
+    let build_table = |epoch: u64, server_id: i32| {
+        let spec = SupportedRegistrySpec::new(
+            ContentDomain::Item,
+            true,
+            [in_path.clone(), out_path.clone()],
+            [
+                ContentEntrySpec::both_ways("minecraft:stone", 10, 0xABCD, "item:stone")
+                    .expect("entry"),
+            ],
+            AliasPolicy::RejectAll,
+        )
+        .expect("spec");
+        let inv = SupportedContentInventory::new(
+            life.clone(),
+            ContentTransactionLimits::default(),
+            vec![spec],
+        )
+        .expect("inv");
+        let host = ContentTransactionHost::new(
+            inv,
+            vec![
+                Box::new(PacketPathEndpoint::new(in_path.clone())),
+                Box::new(PacketPathEndpoint::new(out_path.clone())),
+            ],
+        )
+        .expect("host");
+        let mut sync = RegistrySync::new(epoch, host, SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&["minecraft:item"]))
+            .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:item",
+            &[(server_id, "minecraft:stone")],
+            &[],
+        ))
+        .expect("snap");
+        let _ = sync.complete(&completed_bytes()).expect("complete");
+        sync.host()
+            .active_snapshot()
+            .expect("published")
+            .table(&Id::parse("minecraft:item").expect("id"))
+            .expect("item table")
+            .clone()
+    };
+
+    let table_e1 = build_table(1, 100);
+    let table_e2 = build_table(2, 200);
+
+    let mut ep = PacketPathEndpoint::new(in_path);
+
+    // Stage epoch 1, then call activate with wrong epoch 999: must fail WITHOUT dropping staged.
+    ep.stage(1, &table_e1).expect("stage e1");
+    assert!(ep.has_staged());
+    assert!(matches!(ep.activate(999), Err(Error::State(_))));
+    assert!(
+        ep.has_staged(),
+        "mismatched activate must preserve staged table"
+    );
+    assert_eq!(ep.active_epoch(), None);
+
+    // Now activate epoch 1 for real and finalize commit.
+    ep.activate(1).expect("activate e1");
+    assert!(!ep.has_staged());
+    assert_eq!(ep.active_epoch(), Some(1));
+    ep.finalize_commit(1);
+    assert_eq!(
+        ep.translate_inbound(1, &life, 100)
+            .expect("e1 lookup")
+            .local_id,
+        10
+    );
+
+    // Stage and activate epoch 2 on top of epoch 1, then roll back epoch 2:
+    // rollback must restore epoch 1 cleanly.
+    ep.stage(2, &table_e2).expect("stage e2");
+    ep.activate(2).expect("activate e2");
+    assert_eq!(ep.active_epoch(), Some(2));
+    assert_eq!(
+        ep.translate_inbound(2, &life, 200)
+            .expect("e2 lookup")
+            .local_id,
+        10
+    );
+
+    ep.rollback(2);
+    assert!(!ep.has_staged());
+    assert_eq!(ep.active_epoch(), Some(1));
+    assert_eq!(
+        ep.translate_inbound(1, &life, 100)
+            .expect("restored e1 lookup")
+            .local_id,
+        10
+    );
+    assert!(ep.translate_inbound(2, &life, 200).is_err());
 }
