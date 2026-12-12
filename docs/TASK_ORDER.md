@@ -64,8 +64,12 @@ loader-owned configuration tasks in this exact monotonic order:
   - Every error, timeout, setup failure, host callback panic, or transport
     `on_outbound_send_failed()` poisons the epoch, closes/revokes every
     installed host-backed task (`clear_epoch` / `clear_flag_epoch` at most
-    once), revokes `Loader` channel and split grants, and emits zero outbound
-    acknowledgments.
+    once for `ConfigFileTask`, `DataMapTask`, `HostExtensibleEnumTask`, and
+    `HostFlagTask`), poisons `RegistrySync` to drop any uncommitted staged
+    snapshots (note: `RegistrySyncHost` has no `clear_epoch` hook, matching
+    `src/registry_sync.rs`, so any already-committed registry host state is
+    owned by the host), revokes `Loader` channel and split grants, and emits
+    zero outbound acknowledgments.
 - **Monotonic reconnect & reconfiguration lifecycle (`TaskOrderLifecycle`)**:
   - Allocates strictly monotonic non-zero epoch IDs (`1, 2, 3, ...`), refuses
     overlapping active epochs, and guarantees `reconnect()` closes and revokes

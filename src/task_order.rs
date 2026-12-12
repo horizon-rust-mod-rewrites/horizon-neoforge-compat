@@ -43,7 +43,9 @@ use crate::{
     config_files::{self, ConfigFileHost, ConfigFileState, ConfigFileTask, ConfigSyncOutcome},
     data_maps::{self, DataMapHost, DataMapKey, DataMapTask, DataMapTaskState},
     extensible_enums::{self, ExtensibleEnumHost, HostExtensibleEnumTask, HostTaskState},
-    feature_flags::{self, EnabledFeatureSource, HostFeatureFlagHost, HostFlagTask},
+    feature_flags::{
+        self, EnabledFeatureSource, HostFeatureFlagHost, HostFlagTask, State as FlagTaskState,
+    },
     loader::Loader,
     modded,
     negotiation::{Registration, State as NegotiationState},
@@ -61,6 +63,19 @@ pub const DEFAULT_EPOCH_LIFETIME_MS: u64 = 30_000;
 pub const DEFAULT_TASK_TIMEOUT_MS: u64 = 15_000;
 /// Hard ceiling on configured epoch lifetime in milliseconds (5 minutes).
 pub const MAX_EPOCH_LIFETIME_MS: u64 = 300_000;
+
+const LOADER_TASK_CHANNELS: [&str; 10] = [
+    registry_sync::START_CHANNEL,
+    registry_sync::SNAPSHOT_CHANNEL,
+    registry_sync::COMPLETED_CHANNEL,
+    config_files::CHANNEL,
+    data_maps::KNOWN_CHANNEL,
+    data_maps::REPLY_CHANNEL,
+    extensible_enums::DATA_CHANNEL,
+    extensible_enums::ACK_CHANNEL,
+    feature_flags::DATA_CHANNEL,
+    feature_flags::ACK_CHANNEL,
+];
 
 /// Loader-owned configuration tasks in the exact pinned NeoForge 21.1.248
 /// server execution order (`provenance/stock-configuration-21.1.248.json`).
@@ -308,6 +323,7 @@ impl<H: ExtensibleEnumHost> ExtensibleEnumsAdapter for HostExtensibleEnumTask<H>
 
 trait FeatureFlagsAdapter {
     fn epoch(&self) -> u64;
+    fn flag_state(&self) -> FlagTaskState;
     fn is_checked(&self) -> bool;
     fn registrations(&self) -> Result<Vec<Registration>>;
     fn observe_enabled_features(
@@ -323,6 +339,9 @@ trait FeatureFlagsAdapter {
 impl<H: HostFeatureFlagHost> FeatureFlagsAdapter for HostFlagTask<H> {
     fn epoch(&self) -> u64 {
         HostFlagTask::epoch(self)
+    }
+    fn flag_state(&self) -> FlagTaskState {
+        HostFlagTask::state(self)
     }
     fn is_checked(&self) -> bool {
         HostFlagTask::is_checked(self)
@@ -497,30 +516,57 @@ impl ConfigurationTaskRunner {
             ));
         }
 
-        // Verify every installed host-backed task matches this epoch.
+        // Verify every installed host-backed task matches this epoch and is in
+        // its clean initial state (not pre-poisoned, committed, or closed).
         if let Some(t) = &bundle.registry_sync {
             if t.epoch() != epoch {
                 return Err(Error::State("registry sync task epoch mismatch"));
+            }
+            if t.sync_state() != SyncState::AwaitStart {
+                return Err(Error::State("registry sync task not in initial state"));
             }
         }
         if let Some(t) = &bundle.config_files {
             if t.epoch() != epoch {
                 return Err(Error::State("config file task epoch mismatch"));
             }
+            if t.config_state() != ConfigFileState::Active {
+                return Err(Error::State("config file task not in initial state"));
+            }
         }
         if let Some(t) = &bundle.data_maps {
             if t.epoch() != epoch {
                 return Err(Error::State("data map task epoch mismatch"));
+            }
+            if t.data_map_state() != DataMapTaskState::AwaitKnown {
+                return Err(Error::State("data map task not in initial state"));
             }
         }
         if let Some(t) = &bundle.extensible_enums {
             if t.epoch() != epoch {
                 return Err(Error::State("extensible enum task epoch mismatch"));
             }
+            if t.enum_state() != HostTaskState::AwaitData {
+                return Err(Error::State("extensible enum task not in initial state"));
+            }
         }
         if let Some(t) = &bundle.feature_flags {
             if t.epoch() != epoch {
                 return Err(Error::State("feature flag task epoch mismatch"));
+            }
+            if t.flag_state() != FlagTaskState::AwaitData {
+                return Err(Error::State("feature flag task not in initial state"));
+            }
+        }
+
+        // Reject loader-owned configuration task channels in extra_registrations
+        // so uninstalled tasks can never advertise their channels.
+        for reg in &bundle.extra_registrations {
+            if reg.phase == Phase::Configuration && LOADER_TASK_CHANNELS.contains(&reg.id.as_str())
+            {
+                return Err(Error::Invalid(
+                    "loader-owned configuration task channel must be installed via task bundle",
+                ));
             }
         }
 
@@ -746,6 +792,7 @@ impl ConfigurationTaskRunner {
             if this.config_committed {
                 return Err(Error::State("config files already committed for epoch"));
             }
+            this.enter_task_stage(ConfigurationTaskId::SyncConfig)?;
             let outcome = this.commit_config_task_inner()?;
             this.step_started_ms = now_ms;
             Ok(Some(outcome))
@@ -773,35 +820,29 @@ impl ConfigurationTaskRunner {
             if this.loader.common_version_done() != this.loader.common_register_done() {
                 return Err(Error::Missing("common register task incomplete".into()));
             }
-            if this
-                .negotiated_tasks
-                .contains(&ConfigurationTaskId::SyncConfig)
-                && !this.config_committed
-            {
-                let outcome = this.commit_config_task_inner()?;
-                debug_assert!(outcome.ack_channel().is_none());
-            }
-
-            // Every negotiated channel-gated task must have completed cleanly.
+            // Validate all non-SyncConfig negotiated and required tasks and
+            // their live states BEFORE committing staged SyncConfig files so a
+            // failing evaluation never publishes configs to the host.
             for task_id in &this.negotiated_tasks {
-                if !this.completed_set.contains(task_id) {
+                if *task_id != ConfigurationTaskId::SyncConfig
+                    && !this.completed_set.contains(task_id)
+                {
                     return Err(Error::Missing(format!(
                         "negotiated task {} not completed",
                         task_id.task_name()
                     )));
                 }
             }
-            // Every caller-required task must have completed cleanly.
             for required in &this.policy.required_tasks {
-                if !this.completed_set.contains(required) {
+                if *required != ConfigurationTaskId::SyncConfig
+                    && !this.completed_set.contains(required)
+                {
                     return Err(Error::Missing(format!(
                         "required task {} not completed",
                         required.task_name()
                     )));
                 }
             }
-            // Re-verify live task states (e.g., HostFlagTask lifetime rotation
-            // revokes is_checked() post-check).
             if this
                 .negotiated_tasks
                 .contains(&ConfigurationTaskId::SyncRegistries)
@@ -811,16 +852,6 @@ impl ConfigurationTaskRunner {
                     .is_some_and(|t| t.sync_state() == SyncState::Committed)
             {
                 return Err(Error::State("registry sync no longer committed"));
-            }
-            if this
-                .negotiated_tasks
-                .contains(&ConfigurationTaskId::SyncConfig)
-                && !this
-                    .config_files
-                    .as_ref()
-                    .is_some_and(|t| t.config_state() == ConfigFileState::Committed)
-            {
-                return Err(Error::State("config files no longer committed"));
             }
             if this
                 .negotiated_tasks
@@ -852,6 +883,38 @@ impl ConfigurationTaskRunner {
                 ));
             }
 
+            if this
+                .negotiated_tasks
+                .contains(&ConfigurationTaskId::SyncConfig)
+                && !this.config_committed
+            {
+                let outcome = this.commit_config_task_inner()?;
+                debug_assert!(outcome.ack_channel().is_none());
+            }
+            if this
+                .policy
+                .required_tasks
+                .contains(&ConfigurationTaskId::SyncConfig)
+                && !this
+                    .completed_set
+                    .contains(&ConfigurationTaskId::SyncConfig)
+            {
+                return Err(Error::Missing(format!(
+                    "required task {} not completed",
+                    ConfigurationTaskId::SyncConfig.task_name()
+                )));
+            }
+            if this
+                .negotiated_tasks
+                .contains(&ConfigurationTaskId::SyncConfig)
+                && !this
+                    .config_files
+                    .as_ref()
+                    .is_some_and(|t| t.config_state() == ConfigFileState::Committed)
+            {
+                return Err(Error::State("config files no longer committed"));
+            }
+
             let skipped_optional_tasks = ConfigurationTaskId::BASELINE_ORDER
                 .into_iter()
                 .filter(|id| !this.completed_set.contains(id))
@@ -872,6 +935,9 @@ impl ConfigurationTaskRunner {
     /// Terminally poisons the epoch and revokes all host-backed tasks and
     /// channel grants without allowing any further step.
     pub fn on_outbound_send_failed(&mut self) {
+        if self.state == TaskRunnerState::Closed {
+            return;
+        }
         if let Some(flags) = &mut self.feature_flags {
             flags.on_ack_send_failed();
         }
@@ -882,6 +948,11 @@ impl ConfigurationTaskRunner {
     /// Always refuses via [`Loader::finish_configuration`] and poisons/revokes
     /// the epoch; completing the task graph never unlocks play here.
     pub fn finish_configuration(&mut self, now_ms: u64) -> Result<()> {
+        if self.state == TaskRunnerState::Closed {
+            return Err(Error::UnsupportedTask(
+                "configuration finish / play entry is intentionally not implemented".into(),
+            ));
+        }
         let _ = self.check_deadlines(now_ms);
         let err = self
             .loader
@@ -1082,7 +1153,14 @@ impl ConfigurationTaskRunner {
     }
 
     fn enter_task_stage(&mut self, next: ConfigurationTaskId) -> Result<()> {
-        // No task may interleave with an active multi-packet SyncRegistries.
+        // Duplicate completed task (checked before in_progress so a duplicate
+        // c:version while awaiting c:register reports a duplicate error).
+        if self.completed_set.contains(&next) {
+            return Err(Error::State("duplicate configuration task"));
+        }
+
+        // No task may interleave with an active multi-packet SyncRegistries or
+        // bypass a pending CommonRegister.
         if let Some(active) = self.in_progress {
             if active != next {
                 return Err(Error::State(match active {
@@ -1095,15 +1173,26 @@ impl ConfigurationTaskRunner {
             }
         }
 
-        // Duplicate completed task.
-        if self.completed_set.contains(&next) {
-            return Err(Error::State("duplicate configuration task"));
-        }
-
         // Backward out-of-order task.
         if let Some(stage) = self.current_stage {
             if next < stage {
                 return Err(Error::State("configuration task out of order"));
+            }
+        }
+
+        // Check that no earlier negotiated reply-bearing task (or required
+        // task) was skipped BEFORE committing any staged SyncConfig files.
+        for earlier in ConfigurationTaskId::BASELINE_ORDER {
+            if earlier >= next {
+                break;
+            }
+            if earlier == ConfigurationTaskId::SyncConfig {
+                continue;
+            }
+            let must_have_run = self.negotiated_tasks.contains(&earlier)
+                || self.policy.required_tasks.contains(&earlier);
+            if must_have_run && !self.completed_set.contains(&earlier) {
+                return Err(Error::State("earlier configuration task skipped"));
             }
         }
 
@@ -1117,22 +1206,6 @@ impl ConfigurationTaskRunner {
         {
             let outcome = self.commit_config_task_inner()?;
             debug_assert!(outcome.ack_channel().is_none());
-        }
-
-        // Check that no earlier negotiated reply-bearing task (or required
-        // task) was skipped.
-        for earlier in ConfigurationTaskId::BASELINE_ORDER {
-            if earlier >= next {
-                break;
-            }
-            if earlier == ConfigurationTaskId::SyncConfig {
-                continue;
-            }
-            let must_have_run = self.negotiated_tasks.contains(&earlier)
-                || self.policy.required_tasks.contains(&earlier);
-            if must_have_run && !self.completed_set.contains(&earlier) {
-                return Err(Error::State("earlier configuration task skipped"));
-            }
         }
 
         self.current_stage = Some(next);

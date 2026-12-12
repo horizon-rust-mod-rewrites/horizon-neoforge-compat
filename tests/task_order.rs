@@ -1511,3 +1511,333 @@ fn task_epoch_mismatch_refuses_before_constructing_runner() {
         Some(Error::State("registry sync task epoch mismatch"))
     );
 }
+
+#[test]
+fn commit_pending_configs_enforces_stage_order_and_in_progress_checks() {
+    // 1. Valid 0-file commit via commit_pending_configs, then duplicate commit refuses.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+            extensible_enums::DATA_CHANNEL,
+            extensible_enums::ACK_CHANNEL,
+            feature_flags::DATA_CHANNEL,
+            feature_flags::ACK_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    let outcome = runner
+        .commit_pending_configs(130)
+        .unwrap()
+        .expect("SyncConfig was negotiated");
+    assert!(outcome.applied_files().is_empty());
+    assert!(outcome.ack_channel().is_none());
+    assert_eq!(log.borrow().config_commits.len(), 1);
+    assert_eq!(runner.completed_tasks(), &[ConfigurationTaskId::SyncConfig]);
+    // Late config_file after explicit commit fails closed.
+    assert_eq!(
+        runner.receive(config_files::CHANNEL, &valid_config_file_bytes(), 140),
+        Err(Error::State("duplicate configuration task"))
+    );
+
+    // 2. Refuses commit_pending_configs while SyncRegistries is in progress.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.commit_pending_configs(140),
+        Err(Error::State("interleaved task during SyncRegistries"))
+    );
+    assert!(log.borrow().config_commits.is_empty());
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // 3. Refuses commit_pending_configs while CommonRegister is pending.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        3,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(3, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive("c:version", &common_version_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.commit_pending_configs(140),
+        Err(Error::State(
+            "common register task skipped before later task"
+        ))
+    );
+    assert!(log.borrow().config_commits.is_empty());
+
+    // 4. Refuses commit_pending_configs when earlier negotiated SyncRegistries was skipped.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        4,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(4, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    assert_eq!(
+        runner.commit_pending_configs(130),
+        Err(Error::State("earlier configuration task skipped"))
+    );
+    assert!(log.borrow().config_commits.is_empty());
+}
+
+#[test]
+fn premature_config_commit_prevented_on_skipped_tasks_and_failed_evaluation() {
+    // 1. Skipping negotiated SyncRegistries straight to DataMaps must NOT commit SyncConfig.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    assert_eq!(
+        runner.receive(data_maps::KNOWN_CHANNEL, &valid_data_maps_bytes(), 130),
+        Err(Error::State("earlier configuration task skipped"))
+    );
+    assert!(
+        log.borrow().config_commits.is_empty(),
+        "ConfigFileHost::commit_atomically must not run on skipped-task error"
+    );
+    assert_eq!(log.borrow().config_clears, vec![1]);
+
+    // 2. Failing evaluate_task_graph (later negotiated task missing) must NOT commit SyncConfig.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+            extensible_enums::DATA_CHANNEL,
+            extensible_enums::ACK_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 130)
+        .unwrap();
+    // CheckFeatureFlags was negotiated but never completed.
+    assert!(matches!(
+        runner.evaluate_task_graph(140),
+        Err(Error::Missing(_))
+    ));
+    assert!(
+        log.borrow().config_commits.is_empty(),
+        "ConfigFileHost::commit_atomically must not run when evaluate_task_graph fails"
+    );
+    assert_eq!(log.borrow().config_clears, vec![2]);
+}
+
+#[test]
+fn closed_epoch_refuses_finish_and_ignores_outbound_send_failed_without_mutation() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, true).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner.close();
+    assert_eq!(runner.state(), TaskRunnerState::Closed);
+    assert!(runner.failure().is_none());
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+
+    // on_outbound_send_failed on Closed is a no-op.
+    runner.on_outbound_send_failed();
+    assert_eq!(runner.state(), TaskRunnerState::Closed);
+    assert!(runner.failure().is_none());
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+
+    // finish_configuration on Closed refuses without mutating state, failure, or clock.
+    let err = runner.finish_configuration(999_999).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedTask(_)));
+    assert_eq!(runner.state(), TaskRunnerState::Closed);
+    assert!(runner.failure().is_none());
+    assert_eq!(log.borrow().flag_clears, vec![1]);
+    assert_eq!(
+        runner.poll_deadlines(120),
+        Err(Error::State("task runner epoch closed"))
+    );
+}
+
+#[test]
+fn constructor_rejects_loader_task_channels_in_extra_registrations_and_non_initial_tasks() {
+    // 1. Reject loader-owned configuration task channels in extra_registrations.
+    let bundle = ConfigurationTaskBundle::new()
+        .with_extra_registrations(vec![config_files::registration().unwrap()]);
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            bundle,
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .err(),
+        Some(Error::Invalid(
+            "loader-owned configuration task channel must be installed via task bundle"
+        ))
+    );
+
+    // 2. Reject a pre-closed ConfigFileTask at construction.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut cfg_task = ConfigFileTask::new(
+        1,
+        ConfigLocality::Remote,
+        TestConfigHost {
+            known: BTreeSet::from([NEOFORGE_SERVER_CONFIG.into()]),
+            caps: NeoForgeServerConfigCapabilities::default(),
+            log: Rc::clone(&log),
+        },
+        ConfigFileLimits::default(),
+    )
+    .unwrap();
+    cfg_task.close();
+    let bundle = ConfigurationTaskBundle::new().with_config_files(cfg_task);
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            bundle,
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .err(),
+        Some(Error::State("config file task not in initial state"))
+    );
+
+    // 3. Reject a pre-closed HostFlagTask at construction.
+    let lifetime =
+        ImplementationLifetime::new(MINECRAFT, PROTOCOL, NEOFORGE, "task-order", 1).unwrap();
+    let rotated =
+        ImplementationLifetime::new(MINECRAFT, PROTOCOL, NEOFORGE, "task-order", 101).unwrap();
+    let flag_host = TestFlagHost {
+        profile: HostFlagProfile::restricted_empty(lifetime.clone()),
+        rotated_lifetime: rotated,
+        log: Rc::clone(&log),
+    };
+    let HostFlagOffer::Active(mut flag_task) =
+        HostFlagTask::try_open(1, flag_host, lifetime).unwrap()
+    else {
+        panic!("expected active flag task");
+    };
+    flag_task.close();
+    let bundle = ConfigurationTaskBundle::new().with_feature_flags(flag_task);
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            bundle,
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .err(),
+        Some(Error::State("feature flag task not in initial state"))
+    );
+}
+
+#[test]
+fn duplicate_common_version_before_common_register_reports_duplicate_task() {
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive("c:version", &common_version_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.receive("c:version", &common_version_bytes(), 140),
+        Err(Error::State("duplicate configuration task"))
+    );
+}
