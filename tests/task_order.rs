@@ -65,6 +65,7 @@ struct SharedHostLog {
     fail_registry_validate: bool,
     fail_config_commit: bool,
     panic_on_enum_commit: bool,
+    panic_on_config_clear: bool,
     rotate_flag_lifetime: bool,
 }
 
@@ -134,6 +135,9 @@ impl ConfigFileHost for TestConfigHost {
     }
     fn clear_epoch(&mut self, epoch: u64) {
         self.log.borrow_mut().config_clears.push(epoch);
+        if self.log.borrow().panic_on_config_clear {
+            panic!("synthetic config clear_epoch panic");
+        }
     }
 }
 
@@ -1840,4 +1844,241 @@ fn duplicate_common_version_before_common_register_reports_duplicate_task() {
         runner.receive("c:version", &common_version_bytes(), 140),
         Err(Error::State("duplicate configuration task"))
     );
+}
+
+#[test]
+fn evaluate_task_graph_advances_stage_when_committing_zero_file_sync_config() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+            extensible_enums::DATA_CHANNEL,
+            extensible_enums::ACK_CHANNEL,
+            feature_flags::DATA_CHANNEL,
+            feature_flags::ACK_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+
+    // Zero config files received, common tasks omitted -> evaluate_task_graph commits SyncConfig
+    // and advances current_stage to SyncConfig.
+    let summary = runner.evaluate_task_graph(130).unwrap();
+    assert_eq!(
+        summary.completed_tasks(),
+        &[ConfigurationTaskId::SyncConfig]
+    );
+
+    // A subsequent c:version must be refused as out of order (never running after SyncConfig).
+    assert_eq!(
+        runner.receive("c:version", &common_version_bytes(), 140),
+        Err(Error::State("configuration task out of order"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+}
+
+#[test]
+fn malformed_later_task_payload_does_not_commit_staged_config_files() {
+    for bad_channel in [
+        data_maps::KNOWN_CHANNEL,
+        extensible_enums::DATA_CHANNEL,
+        feature_flags::DATA_CHANNEL,
+    ] {
+        let log = Rc::new(RefCell::new(SharedHostLog::default()));
+        let mut runner = ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            build_full_bundle(1, &log, false).unwrap(),
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .unwrap();
+        let mut drop_channels = vec![
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ];
+        if bad_channel != data_maps::KNOWN_CHANNEL {
+            drop_channels.push(data_maps::KNOWN_CHANNEL);
+            drop_channels.push(data_maps::REPLY_CHANNEL);
+        }
+        if bad_channel != extensible_enums::DATA_CHANNEL {
+            drop_channels.push(extensible_enums::DATA_CHANNEL);
+            drop_channels.push(extensible_enums::ACK_CHANNEL);
+        }
+        if bad_channel != feature_flags::DATA_CHANNEL {
+            drop_channels.push(feature_flags::DATA_CHANNEL);
+            drop_channels.push(feature_flags::ACK_CHANNEL);
+        }
+        run_query_and_setup(&mut runner, &drop_channels, 110, 120).unwrap();
+        runner
+            .receive(config_files::CHANNEL, &valid_config_file_bytes(), 130)
+            .unwrap();
+
+        // Send a truncated/malformed wire payload (single 0x80 varint continuation byte).
+        assert!(
+            runner.receive(bad_channel, &[0x80], 140).is_err(),
+            "expected malformed payload on {bad_channel} to fail"
+        );
+        assert!(
+            log.borrow().config_commits.is_empty(),
+            "ConfigFileHost::commit_atomically must not run on malformed {bad_channel} frame"
+        );
+        assert_eq!(log.borrow().config_clears, vec![1]);
+    }
+}
+
+#[test]
+fn panicking_host_clear_epoch_still_transitions_state_and_revokes_remaining_tasks() {
+    // 1. Panic in ConfigFileHost::clear_epoch during close() still transitions to Closed
+    //    and revokes DataMap, ExtensibleEnum, and FeatureFlag hosts.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    log.borrow_mut().panic_on_config_clear = true;
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(1, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner.close();
+    assert_eq!(runner.state(), TaskRunnerState::Closed);
+    assert!(runner.negotiated_tasks().is_empty());
+    {
+        let l = log.borrow();
+        assert_eq!(l.config_clears, vec![1]);
+        assert_eq!(l.data_map_clears, vec![1]);
+        assert_eq!(l.enum_clears, vec![1]);
+        assert_eq!(l.flag_clears, vec![1]);
+    }
+
+    // 2. Panic in ConfigFileHost::clear_epoch while ALREADY unwinding from enum commit panic
+    //    does not double-panic abort and still revokes all remaining tasks.
+    let log2 = Rc::new(RefCell::new(SharedHostLog::default()));
+    log2.borrow_mut().panic_on_enum_commit = true;
+    log2.borrow_mut().panic_on_config_clear = true;
+    let mut runner2 = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log2, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner2,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+            data_maps::KNOWN_CHANNEL,
+            data_maps::REPLY_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        let _ = runner2.receive(extensible_enums::DATA_CHANNEL, &valid_enums_bytes(), 130);
+    }));
+    assert!(caught.is_err());
+    assert_eq!(runner2.state(), TaskRunnerState::Failed);
+    assert!(runner2.negotiated_tasks().is_empty());
+    {
+        let l = log2.borrow();
+        assert_eq!(l.config_clears, vec![2]);
+        assert_eq!(l.data_map_clears, vec![2]);
+        assert_eq!(l.enum_clears, vec![2]);
+        assert_eq!(l.flag_clears, vec![2]);
+    }
+}
+
+#[test]
+fn extra_registration_channel_cannot_interleave_during_active_task() {
+    fn ok_handler(_bytes: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    let make_custom_reg = || horizon_neoforge_compat::negotiation::Registration {
+        phase: Phase::Configuration,
+        id: id("example:custom_cfg"),
+        version: "1".into(),
+        direction: Direction::Clientbound,
+        optional: true,
+        max_body: 64,
+        receive: Some(ok_handler),
+        validate_send: None,
+    };
+
+    // 1. Refused while SyncRegistries is mid-stream.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let bundle = build_full_bundle(1, &log, false)
+        .unwrap()
+        .with_extra_registrations(vec![make_custom_reg()]);
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle,
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner.receive("example:custom_cfg", &[1, 2, 3], 140),
+        Err(Error::State("interleaved task during SyncRegistries"))
+    );
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // 2. Refused while CommonRegister is pending after CommonVersion.
+    let bundle2 = ConfigurationTaskBundle::new().with_extra_registrations(vec![make_custom_reg()]);
+    let mut runner2 = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        bundle2,
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner2, &[], 110, 120).unwrap();
+    runner2
+        .receive("c:version", &common_version_bytes(), 130)
+        .unwrap();
+    assert_eq!(
+        runner2.receive("example:custom_cfg", &[1, 2, 3], 140),
+        Err(Error::State(
+            "common register task skipped before later task"
+        ))
+    );
+    assert_eq!(runner2.state(), TaskRunnerState::Failed);
 }

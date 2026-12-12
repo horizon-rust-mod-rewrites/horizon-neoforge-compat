@@ -239,6 +239,14 @@ impl<H: RegistrySyncHost> RegistrySync<H> {
     pub fn usage(&self) -> SyncUsage {
         self.usage
     }
+    pub(crate) fn poison(&mut self) {
+        self.state = SyncState::Poisoned;
+        self.staged.clear();
+        self.expected.clear();
+        if self.failure.is_none() {
+            self.failure = Some(Error::State("registry sync epoch closed"));
+        }
+    }
     pub fn expected_registries(&self) -> &BTreeSet<Id> {
         &self.expected
     }

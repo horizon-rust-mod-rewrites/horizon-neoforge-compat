@@ -242,9 +242,9 @@ impl<H: RegistrySyncHost> SyncRegistriesAdapter for RegistrySync<H> {
         Ok(ack.body().to_vec())
     }
     fn poison_on_close(&mut self) {
-        // RegistrySync has no separate clear_epoch callback; poisoning ensures
-        // any retained reference cannot be reused after teardown.
-        let _ = RegistrySync::complete(self, &[0xFF]);
+        // RegistrySync has no separate clear_epoch callback; explicit poison
+        // drops staged/expected state and prevents reuse after teardown.
+        RegistrySync::poison(self);
     }
 }
 
@@ -728,8 +728,9 @@ impl ConfigurationTaskRunner {
                 }
                 "c:version" => {
                     this.require_configuring()?;
-                    this.enter_task_stage(ConfigurationTaskId::CommonVersion)?;
+                    this.validate_task_stage(ConfigurationTaskId::CommonVersion)?;
                     let out = this.loader.receive(channel, bytes)?;
+                    this.commit_stage_transition(ConfigurationTaskId::CommonVersion)?;
                     this.mark_completed(ConfigurationTaskId::CommonVersion);
                     this.in_progress = Some(ConfigurationTaskId::CommonRegister);
                     this.step_started_ms = now_ms;
@@ -743,8 +744,9 @@ impl ConfigurationTaskRunner {
                     {
                         return Err(Error::State("common register before common version"));
                     }
-                    this.enter_task_stage(ConfigurationTaskId::CommonRegister)?;
+                    this.validate_task_stage(ConfigurationTaskId::CommonRegister)?;
                     let out = this.loader.receive(channel, bytes)?;
+                    this.commit_stage_transition(ConfigurationTaskId::CommonRegister)?;
                     this.in_progress = None;
                     this.mark_completed(ConfigurationTaskId::CommonRegister);
                     this.step_started_ms = now_ms;
@@ -767,6 +769,19 @@ impl ConfigurationTaskRunner {
                     this.handle_feature_flags(channel, bytes, now_ms)
                 }
                 _ => {
+                    // Custom extra_registrations configuration channels must not
+                    // interleave during an active multi-packet or paired task.
+                    if let Some(active) = this.in_progress {
+                        return Err(Error::State(match active {
+                            ConfigurationTaskId::SyncRegistries => {
+                                "interleaved task during SyncRegistries"
+                            }
+                            ConfigurationTaskId::CommonRegister => {
+                                "common register task skipped before later task"
+                            }
+                            _ => "interleaved configuration task",
+                        }));
+                    }
                     // Raw neoforge:split, unnegotiated channels, and any other
                     // channels delegate to Loader (which fails closed on
                     // unnegotiated or raw split payloads).
@@ -792,7 +807,7 @@ impl ConfigurationTaskRunner {
             if this.config_committed {
                 return Err(Error::State("config files already committed for epoch"));
             }
-            this.enter_task_stage(ConfigurationTaskId::SyncConfig)?;
+            this.validate_task_stage(ConfigurationTaskId::SyncConfig)?;
             let outcome = this.commit_config_task_inner()?;
             this.step_started_ms = now_ms;
             Ok(Some(outcome))
@@ -969,10 +984,10 @@ impl ConfigurationTaskRunner {
         if self.state == TaskRunnerState::Closed {
             return;
         }
-        self.close_tasks_once();
-        self.loader.close();
-        self.negotiated_tasks.clear();
         self.state = TaskRunnerState::Closed;
+        self.negotiated_tasks.clear();
+        self.loader.close();
+        self.close_tasks_once();
     }
 
     // -----------------------------------------------------------------------
@@ -1017,10 +1032,10 @@ impl ConfigurationTaskRunner {
         if self.failure.is_none() {
             self.failure = err;
         }
+        self.state = TaskRunnerState::Failed;
+        self.negotiated_tasks.clear();
         self.loader.poison();
         self.close_tasks_once();
-        self.negotiated_tasks.clear();
-        self.state = TaskRunnerState::Failed;
     }
 
     fn close_tasks_once(&mut self) {
@@ -1028,20 +1043,32 @@ impl ConfigurationTaskRunner {
             return;
         }
         self.tasks_closed = true;
+        // Isolate each host cleanup callback so a panicking clear_epoch cannot
+        // skip revoking remaining tasks or double-panic abort during unwind.
         if let Some(t) = &mut self.registry_sync {
-            t.poison_on_close();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.poison_on_close();
+            }));
         }
         if let Some(t) = &mut self.config_files {
-            t.close();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
         }
         if let Some(t) = &mut self.data_maps {
-            t.close();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
         }
         if let Some(t) = &mut self.extensible_enums {
-            t.close();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
         }
         if let Some(t) = &mut self.feature_flags {
-            t.close();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.close();
+            }));
         }
     }
 
@@ -1152,7 +1179,7 @@ impl ConfigurationTaskRunner {
         Ok(())
     }
 
-    fn enter_task_stage(&mut self, next: ConfigurationTaskId) -> Result<()> {
+    fn validate_task_stage(&self, next: ConfigurationTaskId) -> Result<()> {
         // Duplicate completed task (checked before in_progress so a duplicate
         // c:version while awaiting c:register reports a duplicate error).
         if self.completed_set.contains(&next) {
@@ -1196,8 +1223,13 @@ impl ConfigurationTaskRunner {
             }
         }
 
+        Ok(())
+    }
+
+    fn commit_stage_transition(&mut self, next: ConfigurationTaskId) -> Result<()> {
         // If advancing past SyncConfig and SyncConfig was negotiated and not
-        // yet committed, commit staged configs atomically before the next task.
+        // yet committed, commit staged configs atomically after wire validation
+        // of the incoming later-stage frame has succeeded.
         if next > ConfigurationTaskId::SyncConfig
             && self
                 .negotiated_tasks
@@ -1226,6 +1258,12 @@ impl ConfigurationTaskRunner {
         let outcome = task.commit_for_epoch()?;
         self.config_applied_files = outcome.applied_files().clone();
         self.config_committed = true;
+        self.current_stage = Some(
+            self.current_stage
+                .map_or(ConfigurationTaskId::SyncConfig, |s| {
+                    s.max(ConfigurationTaskId::SyncConfig)
+                }),
+        );
         self.mark_completed(ConfigurationTaskId::SyncConfig);
         Ok(outcome)
     }
@@ -1242,9 +1280,10 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
-        self.enter_task_stage(ConfigurationTaskId::SyncRegistries)?;
+        self.validate_task_stage(ConfigurationTaskId::SyncRegistries)?;
         // Validate negotiated clientbound authority & epoch budgets in Loader.
         self.loader.receive(channel, bytes)?;
+        self.commit_stage_transition(ConfigurationTaskId::SyncRegistries)?;
         let task = self
             .registry_sync
             .as_mut()
@@ -1329,8 +1368,9 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
-        self.enter_task_stage(ConfigurationTaskId::SyncConfig)?;
+        self.validate_task_stage(ConfigurationTaskId::SyncConfig)?;
         self.loader.receive(channel, bytes)?;
+        self.commit_stage_transition(ConfigurationTaskId::SyncConfig)?;
         let task = self
             .config_files
             .as_mut()
@@ -1353,8 +1393,9 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
-        self.enter_task_stage(ConfigurationTaskId::RegistryDataMapNegotiation)?;
+        self.validate_task_stage(ConfigurationTaskId::RegistryDataMapNegotiation)?;
         self.loader.receive(channel, bytes)?;
+        self.commit_stage_transition(ConfigurationTaskId::RegistryDataMapNegotiation)?;
         let task = self
             .data_maps
             .as_mut()
@@ -1384,8 +1425,9 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
-        self.enter_task_stage(ConfigurationTaskId::CheckExtensibleEnums)?;
+        self.validate_task_stage(ConfigurationTaskId::CheckExtensibleEnums)?;
         self.loader.receive(channel, bytes)?;
+        self.commit_stage_transition(ConfigurationTaskId::CheckExtensibleEnums)?;
         let task = self
             .extensible_enums
             .as_mut()
@@ -1414,8 +1456,9 @@ impl ConfigurationTaskRunner {
         {
             return Err(Error::UnsupportedTask(channel.into()));
         }
-        self.enter_task_stage(ConfigurationTaskId::CheckFeatureFlags)?;
+        self.validate_task_stage(ConfigurationTaskId::CheckFeatureFlags)?;
         self.loader.receive(channel, bytes)?;
+        self.commit_stage_transition(ConfigurationTaskId::CheckFeatureFlags)?;
         let task = self
             .feature_flags
             .as_mut()
