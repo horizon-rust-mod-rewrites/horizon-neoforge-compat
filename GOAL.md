@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **51/100. CANNOT JOIN.** Steps 12–14
-are done. Steps 15–17 (`data-maps`, `enums`, `host-flags`) are next and may run in parallel.
+join, and it awards no tracker points. **54/100. CANNOT JOIN.** Steps 12–14 and 17
+are done. Steps 15–16 (`data-maps`, `enums`) remain open before step 18 (`task-order`).
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-51/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–14 do not mean the rest is close. Do not add another no-point
+54/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6, 8–14, and 17 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -107,8 +107,8 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
 16. **`enums` (3).** **No server. Strong. Parallel with 13, 14, 15, 17.**
     Stay in the enum task files. Hosted CI, not a live world. The
     test-profile inventory does not close this row.
-17. **`host-flags` (3).** **No server. Strong. Parallel with 13–16.** Flag
-    files only. Tied to what the host implements, not a hand-written empty set.
+17. **`host-flags` (3).** Done (hosted run 48959252916). **No server.**
+    Do not redo it.
 18. **`task-order` (2).** **No server. Strong. Alone.** After 12 and 14–17.
     Failure, duplicates, out-of-order, timeout, epoch reset. No silent ack.
 19. **`content-transaction` (4).** **No server. Strong. Alone.** After 9.

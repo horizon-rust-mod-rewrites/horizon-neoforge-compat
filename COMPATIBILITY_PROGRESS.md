@@ -1,6 +1,6 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 51% (51/100 points).**
+**Evidence-backed checklist completion: 54% (54/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
@@ -17,8 +17,8 @@ Updated: 2026-12-12. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `93f4c1662bbdca7aef023b0feb35bd773fe47c1e`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48906740172); [retained selected-engine evidence](integration/hosted-48906740172-full-check.txt).
+- Tested source SHA: `9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48959252916); [retained selected-engine evidence](integration/hosted-48959252916-full-check.txt).
 - See the exact checkpoint evidence for executed suites and counts. Retained bounded log tails are labelled as such, not complete artifacts. Selected engine suites are not all upstream tests; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
@@ -29,7 +29,7 @@ Updated: 2026-12-12. Rubric: v1.
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
 | Ordered production transport and split support | 20 / 20 | 100.0% |
-| Required configuration tasks and host behavior | 5 / 16 | 31.2% |
+| Required configuration tasks and host behavior | 8 / 16 | 50.0% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
 | Isolated live interoperability and completion proof | 0 / 10 | 0.0% |
@@ -79,7 +79,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `config-files` — Config-file task and enforced host config | 3 | complete | Exact bounded config task codecs/order and actual host enforcement/ack behavior are independently tested, with explicit refusal for unsupported semantics. Evidence: [docs/validation-config-files-hosted.md](docs/validation-config-files-hosted.md) (checkpoint `93f4c16`); [integration/hosted-48906740172-core.txt](integration/hosted-48906740172-core.txt) (checkpoint `93f4c16`); [src/config_files.rs](src/config_files.rs) (checkpoint `93f4c16`); [tests/config_files.rs](tests/config_files.rs) (checkpoint `93f4c16`); [provenance/config-files.json](provenance/config-files.json) (checkpoint `93f4c16`); [docs/CONFIG_FILES.md](docs/CONFIG_FILES.md) (checkpoint `93f4c16`) |
 | `data-maps` — Registry data-map tasks | 3 | not started | Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested. No completion evidence yet. |
 | `enums` — Extensible-enum task | 3 | not started | Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory. No completion evidence yet. |
-| `host-flags` — Host-owned implemented-feature inventory | 3 | not started | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. No completion evidence yet. |
+| `host-flags` — Host-owned implemented-feature inventory | 3 | complete | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. Evidence: [docs/validation-host-flags-hosted.md](docs/validation-host-flags-hosted.md) (checkpoint `9a4f22d`); [integration/hosted-48959252916-core.txt](integration/hosted-48959252916-core.txt) (checkpoint `9a4f22d`); [src/feature_flags.rs](src/feature_flags.rs) (checkpoint `9a4f22d`); [tests/host_flags.rs](tests/host_flags.rs) (checkpoint `9a4f22d`); [provenance/feature-flags.json](provenance/feature-flags.json) (checkpoint `9a4f22d`); [docs/FEATURE_FLAGS.md](docs/FEATURE_FLAGS.md) (checkpoint `9a4f22d`) |
 | `task-order` — Complete task ordering and reconnect lifecycle | 2 | blocked | Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment. Prerequisites: `routing`, `config-files`, `data-maps`, `enums`, `host-flags`, `transport-runtime`. No completion evidence yet. |
 
 ### Atomic bidirectional semantic content compatibility
@@ -133,6 +133,8 @@ Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the olde
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-12, rubric v1: `host-flags` moves to complete after verifying successful exact-source hosted run 48959252916 (`9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`, PR #19 merge of `feat/step17-host-flags`, artifact digest verified against GitHub: `sha256:976f26871619ac7f3f280966736206c4c0f25e10d62338d76873e8a17c4dbb32`). Both jobs (`companion-preflight` 19s, `full-integration` 17m44s) and all core/full-integration suites passed (`tests/host_flags.rs` 14/14 in both debug and release, `tests/feature_flags.rs` 12/12, `tests/feature_flags_loader.rs` 13/13, `37` isolated companion / `32` bridge / `13` early-config / `73` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `25` protocol-framing / `8` command-tree / `4` attribute tests; `18` patch structure tests). `Required configuration tasks and host behavior` reaches 8/16 (50.0%). **51% → 54% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: close GOAL Steps 15–16 (`data-maps`, `enums`) before Step 18 (`task-order`).
 
 - 2026-12-12, rubric v1: `config-files` moves to complete after verifying successful exact-source hosted run 48906740172 (`93f4c1662bbdca7aef023b0feb35bd773fe47c1e`, PR #17 formatting `src/bin/split-reference.rs:76` on top of PR #16 merge `36f20d8c`, artifact digest verified against GitHub: `sha256:24c859bd79745fa4f9b9b2e067dff8c4d5326336fa6d82694fff3b06039d4bb8`). Both jobs (`companion-preflight` 16s, `full-integration` 14m10s) and all core/full-integration suites passed (`tests/config_files.rs` 14/14 in both debug and release, `37` isolated companion / `32` bridge / `13` early-config / `73` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `25` protocol-framing / `8` command-tree / `4` attribute tests; `18` patch structure tests). `Required configuration tasks and host behavior` reaches 5/16 (31.2%). **48% → 51% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: GOAL Steps 15–17 (`data-maps`, `enums`, `host-flags`, parallel).
 
