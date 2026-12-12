@@ -390,32 +390,52 @@ impl ConfigurationTaskBundle {
         mut self,
         task: RegistrySync<H>,
     ) -> Self {
-        self.registry_sync = Some(Box::new(task));
+        if let Some(mut prev) = self.registry_sync.replace(Box::new(task)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prev.poison_on_close();
+            }));
+        }
         self
     }
     pub fn with_config_files<H: ConfigFileHost + 'static>(
         mut self,
         task: ConfigFileTask<H>,
     ) -> Self {
-        self.config_files = Some(Box::new(task));
+        if let Some(mut prev) = self.config_files.replace(Box::new(task)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prev.close();
+            }));
+        }
         self
     }
     pub fn with_data_maps<H: DataMapHost + 'static>(mut self, task: DataMapTask<H>) -> Self {
-        self.data_maps = Some(Box::new(task));
+        if let Some(mut prev) = self.data_maps.replace(Box::new(task)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prev.close();
+            }));
+        }
         self
     }
     pub fn with_extensible_enums<H: ExtensibleEnumHost + 'static>(
         mut self,
         task: HostExtensibleEnumTask<H>,
     ) -> Self {
-        self.extensible_enums = Some(Box::new(task));
+        if let Some(mut prev) = self.extensible_enums.replace(Box::new(task)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prev.close();
+            }));
+        }
         self
     }
     pub fn with_feature_flags<H: HostFeatureFlagHost + 'static>(
         mut self,
         task: HostFlagTask<H>,
     ) -> Self {
-        self.feature_flags = Some(Box::new(task));
+        if let Some(mut prev) = self.feature_flags.replace(Box::new(task)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prev.close();
+            }));
+        }
         self
     }
     pub fn with_extra_registrations(mut self, registrations: Vec<Registration>) -> Self {
@@ -983,7 +1003,10 @@ impl ConfigurationTaskRunner {
     /// Terminally poisons the epoch and revokes all host-backed tasks and
     /// channel grants without allowing any further step.
     pub fn on_outbound_send_failed(&mut self) {
-        if self.state == TaskRunnerState::Closed {
+        if matches!(
+            self.state,
+            TaskRunnerState::Closed | TaskRunnerState::Failed
+        ) {
             return;
         }
         if let Some(flags) = &mut self.feature_flags {

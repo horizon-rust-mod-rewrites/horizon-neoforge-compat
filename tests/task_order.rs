@@ -2245,3 +2245,51 @@ fn failed_runner_finish_configuration_is_immutable_and_duplicate_sync_start_fail
         Some(&Error::State("duplicate frozen registry sync start"))
     );
 }
+
+#[test]
+fn repeated_on_outbound_send_failed_is_noop_and_bundle_replacement_closes_prior_task() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    // Replacing an installed task on a ConfigurationTaskBundle closes the replaced task.
+    let make_cfg = |epoch| {
+        ConfigFileTask::new(
+            epoch,
+            ConfigLocality::Remote,
+            TestConfigHost {
+                known: BTreeSet::from([NEOFORGE_SERVER_CONFIG.into()]),
+                caps: NeoForgeServerConfigCapabilities::default(),
+                log: Rc::clone(&log),
+            },
+            ConfigFileLimits::default(),
+        )
+        .unwrap()
+    };
+    let bundle = ConfigurationTaskBundle::new()
+        .with_config_files(make_cfg(1))
+        .with_config_files(make_cfg(2));
+    assert_eq!(log.borrow().config_clears, vec![1]);
+    drop(bundle);
+    assert_eq!(log.borrow().config_clears, vec![1, 2]);
+
+    // Calling on_outbound_send_failed on an already-Failed runner is a no-op
+    // and does not re-invoke clear_flag_epoch or mutate the original failure.
+    let mut runner = ConfigurationTaskRunner::new(
+        3,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(3, &log, true).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner.on_outbound_send_failed();
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    let clears_after_first = log.borrow().flag_clears.clone();
+    assert_eq!(clears_after_first, vec![3]);
+
+    // Second call while already Failed must be a no-op.
+    runner.on_outbound_send_failed();
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(log.borrow().flag_clears, vec![3]);
+}
