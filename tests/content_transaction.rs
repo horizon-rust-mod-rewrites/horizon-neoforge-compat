@@ -1413,18 +1413,31 @@ fn task_order_runner_commits_content_and_revokes_on_later_stage_failure_and_reco
 fn custom_domain_shadowing_builtin_is_refused() {
     let shadowed = ContentDomain::Custom(Id::parse("minecraft:item").expect("id"));
     assert!(matches!(shadowed.validate(), Err(Error::Invalid(_))));
+    assert!(matches!(
+        PacketPath::new(
+            shadowed.clone(),
+            PacketDirection::Inbound,
+            "horizon:item_in",
+        ),
+        Err(Error::Invalid(_))
+    ));
 
+    // Even if PacketPath is constructed as a struct literal bypassing PacketPath::new,
+    // SupportedContentInventory::new still rejects the shadowed Custom domain.
     let spec = SupportedRegistrySpec::new(
         shadowed.clone(),
         true,
         [
-            PacketPath::new(
-                shadowed.clone(),
-                PacketDirection::Inbound,
-                "horizon:item_in",
-            )
-            .expect("path"),
-            PacketPath::new(shadowed, PacketDirection::Outbound, "horizon:item_out").expect("path"),
+            PacketPath {
+                domain: shadowed.clone(),
+                direction: PacketDirection::Inbound,
+                path_id: Id::parse("horizon:item_in").expect("id"),
+            },
+            PacketPath {
+                domain: shadowed,
+                direction: PacketDirection::Outbound,
+                path_id: Id::parse("horizon:item_out").expect("id"),
+            },
         ],
         [ContentEntrySpec::both_ways("minecraft:stone", 1, 0x1111, "item:stone").expect("entry")],
         AliasPolicy::RejectAll,
@@ -1550,4 +1563,141 @@ fn packet_path_endpoint_mismatched_activate_and_rollback_to_prior_epoch() {
         10
     );
     assert!(ep.translate_inbound(2, &life, 200).is_err());
+}
+
+#[test]
+fn revoke_unrelated_epoch_preserves_published_host_and_optional_consumers_stay_untouched() {
+    let life = ContentLifetime::baseline(1, "revoke-isolation").expect("lifetime");
+    let log = Rc::new(RefCell::new(Vec::new()));
+
+    let item_in_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Inbound,
+        "horizon:item_in",
+    )
+    .expect("path");
+    let item_out_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Outbound,
+        "horizon:item_out",
+    )
+    .expect("path");
+    let opt_in_path = PacketPath::new(
+        ContentDomain::MenuType,
+        PacketDirection::Inbound,
+        "horizon:menu_in",
+    )
+    .expect("path");
+    let opt_out_path = PacketPath::new(
+        ContentDomain::MenuType,
+        PacketDirection::Outbound,
+        "horizon:menu_out",
+    )
+    .expect("path");
+
+    let item_spec = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        [item_in_path.clone(), item_out_path.clone()],
+        [
+            ContentEntrySpec::both_ways("minecraft:stone", 10, 0xABCD, "item:stone")
+                .expect("entry"),
+        ],
+        AliasPolicy::RejectAll,
+    )
+    .expect("item spec");
+    let opt_spec = SupportedRegistrySpec::new(
+        ContentDomain::MenuType,
+        false,
+        [opt_in_path.clone(), opt_out_path.clone()],
+        [
+            ContentEntrySpec::both_ways("minecraft:generic_9x3", 20, 0xBEEF, "menu:9x3")
+                .expect("entry"),
+        ],
+        AliasPolicy::RejectAll,
+    )
+    .expect("opt spec");
+
+    let inv = SupportedContentInventory::new(
+        life.clone(),
+        ContentTransactionLimits::default(),
+        vec![item_spec, opt_spec],
+    )
+    .expect("inv");
+
+    let item_in = ObservableEndpoint::new(item_in_path, log.clone());
+    let item_out = ObservableEndpoint::new(item_out_path, log.clone());
+    let opt_in = ObservableEndpoint::new(opt_in_path, log.clone());
+    let opt_out = ObservableEndpoint::new(opt_out_path, log.clone());
+
+    let host = ContentTransactionHost::new(
+        inv,
+        vec![
+            Box::new(item_in.clone()),
+            Box::new(item_out.clone()),
+            Box::new(opt_in.clone()),
+            Box::new(opt_out.clone()),
+        ],
+    )
+    .expect("host");
+
+    // Sync ONLY minecraft:item; leave optional minecraft:menu unsynced.
+    let mut sync = RegistrySync::new(1, host, SyncLimits::default()).expect("sync");
+    sync.start(&start_bytes(&["minecraft:item"]))
+        .expect("start");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:item",
+        &[(100, "minecraft:stone")],
+        &[],
+    ))
+    .expect("snap");
+    let _ = sync.complete(&completed_bytes()).expect("complete");
+
+    let mut host = sync.into_host();
+    assert_eq!(host.state(), ContentTransactionState::Published);
+    assert!(host.is_published());
+    assert!(host.active_snapshot().is_some());
+
+    // Revoking an unrelated epoch (2) MUST NOT desynchronize the published epoch (1)
+    // or touch any consumer.
+    host.revoke_epoch(2);
+    assert_eq!(host.state(), ContentTransactionState::Published);
+    assert!(host.is_published());
+    assert!(host.active_snapshot().is_some());
+    assert_eq!(item_in.active_epoch(), Some(1));
+    assert_eq!(item_out.active_epoch(), Some(1));
+    assert!(item_in.revoke_calls().is_empty());
+    assert!(item_out.revoke_calls().is_empty());
+    assert_eq!(
+        item_in
+            .translate_inbound(1, &life, 100)
+            .expect("still live")
+            .1,
+        10
+    );
+
+    // Revoking the active epoch (1) revokes ONLY the synced bound consumers;
+    // the optional unsynced registry's consumers are never touched.
+    host.revoke_epoch(1);
+    assert_eq!(host.state(), ContentTransactionState::Revoked);
+    assert!(!host.is_published());
+    assert!(host.active_snapshot().is_none());
+    assert_eq!(item_in.revoke_calls(), vec![1]);
+    assert_eq!(item_out.revoke_calls(), vec![1]);
+    assert_eq!(item_in.active_epoch(), None);
+    assert_eq!(item_out.active_epoch(), None);
+
+    assert_eq!(opt_in.stage_calls(), 0);
+    assert_eq!(opt_in.activate_calls(), 0);
+    assert!(opt_in.revoke_calls().is_empty());
+    assert_eq!(opt_out.stage_calls(), 0);
+    assert_eq!(opt_out.activate_calls(), 0);
+    assert!(opt_out.revoke_calls().is_empty());
+
+    // rotate_lifetime on an Unavailable host poisons the host while keeping current_lifetime None.
+    let mut unavailable =
+        ContentTransactionHost::unavailable(ContentInventoryUnavailableReason::HostNotInitialized);
+    unavailable.rotate_lifetime(ContentLifetime::baseline(2, "rotated").expect("life"));
+    assert_eq!(unavailable.state(), ContentTransactionState::Poisoned);
+    assert!(unavailable.current_lifetime().is_none());
 }

@@ -225,6 +225,7 @@ pub struct PacketPath {
 
 impl PacketPath {
     pub fn new(domain: ContentDomain, direction: PacketDirection, path_id: &str) -> Result<Self> {
+        domain.validate()?;
         let path_id = Id::parse(path_id)?;
         Ok(Self {
             domain,
@@ -391,6 +392,10 @@ impl ContentEntrySpec {
 /// at least one `Outbound` packet path for its own domain ("both ways or
 /// refused").
 #[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// An empty `entries` map is intentionally permitted for a declared registry
+/// that currently supports zero modded entries (any server entry on that
+/// registry is then refused during validation).
 pub struct SupportedRegistrySpec {
     pub domain: ContentDomain,
     pub required: bool,
@@ -820,10 +825,19 @@ impl PublishedContentSnapshot {
 ///    mutating externally visible live packet translation state.
 /// 2. [`Self::activate`]: atomically switch live translation state to the
 ///    staged table for `epoch`.
-/// 3. [`Self::rollback`]: if any consumer fails or panics during `stage` or
-///    `activate`, restore the exact pre-transaction state for `epoch`.
-/// 4. [`Self::revoke_epoch`]: on disconnect, reconfigure, lifetime rotation, or
+/// 3. [`Self::rollback`]: if any consumer fails or panics during `stage`,
+///    `activate`, or `finalize_commit`, restore the exact pre-transaction state
+///    for `epoch`.
+/// 4. [`Self::finalize_commit`]: release post-commit rollback backups once all
+///    bound consumers have activated for `epoch`.
+/// 5. [`Self::revoke_epoch`]: on disconnect, reconfigure, lifetime rotation, or
 ///    later-stage task failure, tear down published state for `epoch`.
+///
+/// # Non-panicking teardown contract
+/// Implementations MUST NOT panic inside [`Self::rollback`],
+/// [`Self::finalize_commit`], or [`Self::revoke_epoch`] (especially `rollback`,
+/// which runs inside [`Drop`] during unwind). Consumers should also ignore
+/// `revoke_epoch` or `finalize_commit` calls for unknown epochs.
 pub trait ContentPacketPathConsumer {
     fn path(&self) -> &PacketPath;
     fn stage(&mut self, epoch: u64, table: &PublishedRegistryTable) -> Result<()>;
@@ -1053,7 +1067,11 @@ impl<'a> CommitRollbackGuard<'a> {
     }
 
     fn record_touched(&mut self, path: PacketPath) {
-        self.host.touched_epochs.insert(self.epoch);
+        self.host
+            .touched_epochs
+            .entry(self.epoch)
+            .or_default()
+            .insert(path.clone());
         if !self.touched.contains(&path) {
             self.touched.push(path);
         }
@@ -1075,6 +1093,7 @@ impl Drop for CommitRollbackGuard<'_> {
             }
         }
         self.host.active_snapshot = None;
+        self.host.touched_epochs.remove(&self.epoch);
         self.host.revoked_epochs.insert(self.epoch);
         self.host.state = ContentTransactionState::Poisoned;
     }
@@ -1096,7 +1115,7 @@ pub struct ContentTransactionHost {
     state: ContentTransactionState,
     failure: Option<Error>,
     active_snapshot: Option<PublishedContentSnapshot>,
-    touched_epochs: BTreeSet<u64>,
+    touched_epochs: BTreeMap<u64, BTreeSet<PacketPath>>,
     revoked_epochs: BTreeSet<u64>,
 }
 
@@ -1111,7 +1130,7 @@ impl ContentTransactionHost {
             state: ContentTransactionState::Ready,
             failure: None,
             active_snapshot: None,
-            touched_epochs: BTreeSet::new(),
+            touched_epochs: BTreeMap::new(),
             revoked_epochs: BTreeSet::new(),
         }
     }
@@ -1154,7 +1173,7 @@ impl ContentTransactionHost {
             state: ContentTransactionState::Ready,
             failure: None,
             active_snapshot: None,
-            touched_epochs: BTreeSet::new(),
+            touched_epochs: BTreeMap::new(),
             revoked_epochs: BTreeSet::new(),
         })
     }
@@ -1204,6 +1223,11 @@ impl ContentTransactionHost {
     /// published under the prior lifetime, immediately revokes all consumers
     /// and poisons this host so stale mappings cannot survive a profile reload.
     pub fn rotate_lifetime(&mut self, new_lifetime: ContentLifetime) {
+        if matches!(self.inventory_state, ContentInventoryState::Unavailable(_)) {
+            self.state = ContentTransactionState::Poisoned;
+            self.failure = Some(Error::State("content lifetime rotated"));
+            return;
+        }
         let changed = self
             .current_lifetime
             .as_ref()
@@ -1213,7 +1237,7 @@ impl ContentTransactionHost {
             if let Some(snap) = self.active_snapshot.take() {
                 let epoch = snap.epoch();
                 self.touched_epochs.remove(&epoch);
-                self.revoke_consumers_for_epoch(epoch);
+                self.revoke_consumers_for_paths(epoch, snap.bound_paths());
                 self.revoked_epochs.insert(epoch);
             }
             self.state = ContentTransactionState::Poisoned;
@@ -1227,7 +1251,7 @@ impl ContentTransactionHost {
         if let Some(snap) = self.active_snapshot.take() {
             let epoch = snap.epoch();
             self.touched_epochs.remove(&epoch);
-            self.revoke_consumers_for_epoch(epoch);
+            self.revoke_consumers_for_paths(epoch, snap.bound_paths());
             self.revoked_epochs.insert(epoch);
         }
         if self.state != ContentTransactionState::Poisoned {
@@ -1235,31 +1259,50 @@ impl ContentTransactionHost {
         }
     }
 
-    /// Revoke a specific epoch at most once across all bound consumers.
+    /// Revoke a specific epoch at most once across consumers bound for that epoch.
     ///
-    /// Epochs that were never staged or activated (for example, pre-commit
-    /// validation refusals) are marked revoked on the host without fanning out
-    /// `revoke_epoch` to untouched consumers.
+    /// - Epochs that were never staged or activated (for example, pre-commit
+    ///   validation refusals) are marked revoked on the host without fanning out
+    ///   `revoke_epoch` to untouched consumers.
+    /// - Revoking an unrelated epoch while another epoch is currently `Published`
+    ///   marks the unrelated epoch revoked without desynchronizing or tearing
+    ///   down the active published epoch.
     pub fn revoke_epoch(&mut self, epoch: u64) {
-        let was_active = self
+        let active_paths = if self
             .active_snapshot
             .as_ref()
-            .is_some_and(|snap| snap.epoch() == epoch);
-        let was_touched = self.touched_epochs.remove(&epoch);
-        if self.revoked_epochs.insert(epoch) && (was_active || was_touched) {
-            self.revoke_consumers_for_epoch(epoch);
+            .is_some_and(|snap| snap.epoch() == epoch)
+        {
+            self.active_snapshot.take().map(|snap| snap.bound_paths)
+        } else {
+            None
+        };
+        let was_active = active_paths.is_some();
+        let touched_paths = self.touched_epochs.remove(&epoch);
+        if self.revoked_epochs.insert(epoch) {
+            let mut paths = BTreeSet::new();
+            if let Some(p) = active_paths {
+                paths.extend(p);
+            }
+            if let Some(p) = touched_paths {
+                paths.extend(p);
+            }
+            if !paths.is_empty() {
+                self.revoke_consumers_for_paths(epoch, &paths);
+            }
         }
-        if was_active {
-            self.active_snapshot = None;
-        }
-        if self.state != ContentTransactionState::Poisoned {
+        if (was_active || self.state == ContentTransactionState::Ready)
+            && self.state != ContentTransactionState::Poisoned
+        {
             self.state = ContentTransactionState::Revoked;
         }
     }
 
-    fn revoke_consumers_for_epoch(&mut self, epoch: u64) {
-        for consumer in self.consumers.values_mut() {
-            consumer.revoke_epoch(epoch);
+    fn revoke_consumers_for_paths(&mut self, epoch: u64, paths: &BTreeSet<PacketPath>) {
+        for path in paths {
+            if let Some(consumer) = self.consumers.get_mut(path) {
+                consumer.revoke_epoch(epoch);
+            }
         }
     }
 
@@ -1560,6 +1603,11 @@ impl RegistrySyncHost for ContentTransactionHost {
 
         let bound_paths: BTreeSet<PacketPath> =
             bindings.into_iter().map(|(path, _)| path).collect();
+        for path in &bound_paths {
+            if let Some(consumer) = guard.host.consumers.get_mut(path) {
+                consumer.finalize_commit(batch_epoch);
+            }
+        }
         guard.host.active_snapshot = Some(PublishedContentSnapshot {
             epoch: batch_epoch,
             lifetime,
@@ -1568,9 +1616,6 @@ impl RegistrySyncHost for ContentTransactionHost {
         });
         guard.host.state = ContentTransactionState::Published;
         guard.disarm();
-        for consumer in self.consumers.values_mut() {
-            consumer.finalize_commit(batch_epoch);
-        }
         Ok(())
     }
 
