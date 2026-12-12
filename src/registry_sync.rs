@@ -240,10 +240,11 @@ impl<H: RegistrySyncHost> RegistrySync<H> {
         self.usage
     }
     pub(crate) fn poison(&mut self) {
+        let was_poisoned = self.state == SyncState::Poisoned;
         self.state = SyncState::Poisoned;
         self.staged.clear();
         self.expected.clear();
-        if self.failure.is_none() {
+        if !was_poisoned && self.failure.is_none() {
             self.failure = Some(Error::State("registry sync epoch closed"));
         }
     }

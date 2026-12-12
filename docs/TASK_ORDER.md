@@ -46,11 +46,20 @@ loader-owned configuration tasks in this exact monotonic order:
     half-done common tasks (`c:version` without `c:register`), and skipped
     earlier negotiated tasks all fail closed and poison the epoch.
   - Because `SyncConfig` has no end-of-task sentinel or client ack, staged
-    config files commit atomically before any later task executes (or on
-    `commit_pending_configs` / `evaluate_task_graph`), and late `config_file`
-    deliveries after commit are rejected.
+    config files commit atomically after wire validation of a later stage
+    succeeds and intentionally *before* that later stage's host handler
+    executes (or on `commit_pending_configs` / `evaluate_task_graph`), so a
+    failed `SyncConfig` commit never invokes later-stage hosts and any
+    subsequent later-stage host failure/panic revokes the epoch via
+    `ConfigFileHost::clear_epoch`. Late `config_file` deliveries after commit
+    are rejected.
   - Both common tasks (`c:version` and `c:register`) may be omitted together
     when `ping(0)` beats `minecraft:register` unless marked required by policy.
+  - Custom `extra_registrations` configuration channels are blocked while an
+    active multi-packet or paired loader task (`SyncRegistries`,
+    `CommonRegister`) is in progress, advance `task_timeout_ms` within
+    `epoch_lifetime_ms`, and are otherwise unconstrained relative to baseline
+    task stages (and never implicitly commit `SyncConfig`).
 - **Deterministic deadlines & clock monotonicity (`TaskOrderDeadlines`)**:
   - `epoch_lifetime_ms` (default 30 s, hard ceiling 300 s) is an absolute
     deadline from epoch start; steady task progress and control packets

@@ -299,12 +299,29 @@ impl Loader {
         if self.failed {
             return Err(Error::State("loader epoch failed"));
         }
+        struct FailEpochGuard<'a> {
+            loader: &'a mut Loader,
+            disarmed: bool,
+        }
+        impl Drop for FailEpochGuard<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed {
+                    self.loader.fail_epoch();
+                }
+            }
+        }
         self.failed = true;
-        let result = self.negotiation.validate_configuration_send(channel, body);
+        let mut guard = FailEpochGuard {
+            loader: self,
+            disarmed: false,
+        };
+        let result = guard
+            .loader
+            .negotiation
+            .validate_configuration_send(channel, body);
         if result.is_ok() {
-            self.failed = false;
-        } else {
-            self.fail_epoch();
+            guard.loader.failed = false;
+            guard.disarmed = true;
         }
         result
     }

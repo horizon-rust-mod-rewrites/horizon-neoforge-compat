@@ -2502,3 +2502,192 @@ fn extra_registrations_reset_task_timeout_within_epoch_lifetime_and_common_polic
     );
     assert_eq!(runner.state(), TaskRunnerState::Failed);
 }
+
+#[test]
+fn play_phase_loader_channel_rejected_and_later_host_error_revokes_committed_configs() {
+    // 1. Registering a loader-owned task channel under Phase::Play in
+    // extra_registrations is rejected at construction.
+    fn accept_any(_: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    let play_cfg_reg = horizon_neoforge_compat::negotiation::Registration {
+        phase: Phase::Play,
+        id: Id::parse(config_files::CHANNEL).unwrap(),
+        version: "1".into(),
+        direction: Direction::Clientbound,
+        optional: true,
+        max_body: 64,
+        receive: Some(accept_any),
+        validate_send: None,
+    };
+    assert_eq!(
+        ConfigurationTaskRunner::new(
+            1,
+            MINECRAFT,
+            PROTOCOL,
+            NEOFORGE,
+            ConfigurationTaskBundle::new().with_extra_registrations(vec![play_cfg_reg]),
+            TaskGraphPolicy::default(),
+            100,
+        )
+        .err(),
+        Some(Error::Invalid(
+            "loader-owned configuration task channel must be installed via task bundle"
+        ))
+    );
+
+    // 2. When SyncConfig has staged files and a syntactically valid later-stage
+    // payload fails host validation (e.g. mandatory data map mismatch), stage 4
+    // commits before stage 5 runs and clear_epoch revokes the epoch on failure.
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut runner = ConfigurationTaskRunner::new(
+        2,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        build_full_bundle(2, &log, false).unwrap(),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(
+        &mut runner,
+        &[
+            registry_sync::START_CHANNEL,
+            registry_sync::SNAPSHOT_CHANNEL,
+            registry_sync::COMPLETED_CHANNEL,
+        ],
+        110,
+        120,
+    )
+    .unwrap();
+    runner
+        .receive(config_files::CHANNEL, &valid_config_file_bytes(), 130)
+        .unwrap();
+
+    // Syntactically valid KnownRegistryDataMapsPayload with an unsupported mandatory map.
+    let mut inner = BTreeMap::new();
+    inner.insert(Id::parse("example:unsupported_mandatory").unwrap(), true);
+    let mut data_maps = BTreeMap::new();
+    data_maps.insert(Id::parse("minecraft:item").unwrap(), inner);
+    let bad_dm_bytes = KnownRegistryDataMapsPayload { data_maps }.encode().unwrap();
+    assert!(runner
+        .receive(data_maps::KNOWN_CHANNEL, &bad_dm_bytes, 140)
+        .is_err());
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    // Stage 4 committed before stage 5's host handler ran, and clear_epoch revoked it.
+    assert_eq!(log.borrow().config_commits.len(), 1);
+    assert_eq!(log.borrow().config_clears, vec![2]);
+}
+
+#[test]
+fn panicking_validate_send_in_loader_revokes_grants_and_registry_sync_panic_marker_preserved() {
+    // 1. Standalone Loader::validate_configuration_send unwind cleanup.
+    fn panicking_send(_: &[u8]) -> Result<()> {
+        panic!("synthetic validate_send panic");
+    }
+    let ch = Id::parse("example:panic_send").unwrap();
+    let reg = horizon_neoforge_compat::negotiation::Registration {
+        phase: Phase::Configuration,
+        id: ch.clone(),
+        version: "1".into(),
+        direction: Direction::Serverbound,
+        optional: true,
+        max_body: 64,
+        receive: None,
+        validate_send: Some(panicking_send),
+    };
+    let mut loader =
+        horizon_neoforge_compat::loader::Loader::new(MINECRAFT, PROTOCOL, NEOFORGE, vec![reg])
+            .unwrap();
+    let query_reply = loader
+        .receive(QUERY_CHANNEL, &ModdedQuery::default().encode().unwrap())
+        .unwrap();
+    let offered = ModdedQuery::decode(&query_reply[0].body).unwrap();
+    let mut setup_cfg = BTreeMap::new();
+    if let Some(entries) = offered.phases.get(&ConnectionProtocol::Configuration) {
+        for (id, c) in entries {
+            setup_cfg.insert(
+                id.clone(),
+                NetworkChannel {
+                    id: id.clone(),
+                    chosen_version: c.version.clone(),
+                },
+            );
+        }
+    }
+    let mut setup_map = BTreeMap::new();
+    setup_map.insert(ConnectionProtocol::Configuration, setup_cfg);
+    let setup_bytes = ModdedSetup { phases: setup_map }.encode().unwrap();
+    loader.receive(SETUP_CHANNEL, &setup_bytes).unwrap();
+    assert_eq!(
+        loader.state(),
+        horizon_neoforge_compat::negotiation::State::Configuring
+    );
+    assert!(!loader.accepted().is_empty());
+
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        let _ = loader.validate_configuration_send(&ch, b"hi");
+    }));
+    assert!(caught.is_err());
+    assert_eq!(
+        loader.state(),
+        horizon_neoforge_compat::negotiation::State::Failed
+    );
+    assert!(loader.accepted().is_empty());
+    assert_eq!(loader.split_grant(Phase::Configuration), SplitGrant::None);
+    assert!(loader.validate_configuration_send(&ch, b"hi").is_err());
+
+    // 2. RegistrySync panic followed by ConfigurationTaskRunner teardown
+    // preserves the panic marker (failure() remains None).
+    struct PanickingRegistryHost {
+        supported: BTreeSet<Id>,
+    }
+    impl RegistrySyncHost for PanickingRegistryHost {
+        type Prepared = ();
+        fn supported_registries(&self) -> Result<&BTreeSet<Id>> {
+            Ok(&self.supported)
+        }
+        fn validate_content(&self, _: u64, _: &BTreeMap<Id, Snapshot>) -> Result<Self::Prepared> {
+            panic!("synthetic registry validate panic");
+        }
+        fn commit_atomically(&mut self, _: u64, _: Self::Prepared) -> Result<()> {
+            Ok(())
+        }
+    }
+    let reg_task = RegistrySync::new(
+        1,
+        PanickingRegistryHost {
+            supported: BTreeSet::from([Id::parse("minecraft:block").unwrap()]),
+        },
+        SyncLimits::default(),
+    )
+    .unwrap();
+    let mut runner = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new().with_registry_sync(reg_task),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .unwrap();
+    run_query_and_setup(&mut runner, &[], 110, 120).unwrap();
+    runner
+        .receive(registry_sync::START_CHANNEL, &sync_start_bytes(), 130)
+        .unwrap();
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &block_snapshot_bytes(),
+            140,
+        )
+        .unwrap();
+    let caught_sync = catch_unwind(AssertUnwindSafe(|| {
+        let _ = runner.receive(registry_sync::COMPLETED_CHANNEL, &[], 150);
+    }));
+    assert!(caught_sync.is_err());
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert!(runner.failure().is_none());
+}

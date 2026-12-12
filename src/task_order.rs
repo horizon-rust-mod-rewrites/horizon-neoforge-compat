@@ -618,8 +618,7 @@ impl ConfigurationTaskRunner {
         // Reject loader-owned configuration task channels in extra_registrations
         // so uninstalled tasks can never advertise their channels.
         for reg in &bundle.extra_registrations {
-            if reg.phase == Phase::Configuration && LOADER_TASK_CHANNELS.contains(&reg.id.as_str())
-            {
+            if LOADER_TASK_CHANNELS.contains(&reg.id.as_str()) {
                 return Err(Error::Invalid(
                     "loader-owned configuration task channel must be installed via task bundle",
                 ));
@@ -1309,7 +1308,11 @@ impl ConfigurationTaskRunner {
     fn commit_stage_transition(&mut self, next: ConfigurationTaskId) -> Result<()> {
         // If advancing past SyncConfig and SyncConfig was negotiated and not
         // yet committed, commit staged configs atomically after wire validation
-        // of the incoming later-stage frame has succeeded.
+        // (`loader.receive`) of the incoming later-stage frame has succeeded
+        // and BEFORE executing the later stage's host handler. This enforces
+        // strict stage-4-before-stage-5 semantics (a failing SyncConfig commit
+        // never runs later-stage hosts, while any later-stage host error/panic
+        // revokes the epoch via `ConfigFileHost::clear_epoch`).
         if next > ConfigurationTaskId::SyncConfig
             && self
                 .negotiated_tasks
