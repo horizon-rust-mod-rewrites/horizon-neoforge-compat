@@ -580,9 +580,34 @@
           "id": "host-flags",
           "title": "Host-owned implemented-feature inventory",
           "weight": 3,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-host-flags-hosted.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "integration/hosted-48959252916-core.txt",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "src/feature_flags.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/host_flags.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "provenance/feature-flags.json",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "docs/FEATURE_FLAGS.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            }
+          ],
           "depends_on": [
             "flag-primitive",
             "owner"
@@ -592,7 +617,7 @@
           "id": "task-order",
           "title": "Complete task ordering and reconnect lifecycle",
           "weight": 2,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment.",
           "evidence": [],
           "depends_on": [

@@ -23,8 +23,8 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             report.validate(self.data)
 
-    def test_baseline_valid_and_fifty_seven_percent(self):
-        self.assertEqual(report.score(report.validate(self.data)), 57)
+    def test_baseline_valid_and_sixty_percent(self):
+        self.assertEqual(report.score(report.validate(self.data)), 60)
 
     def test_non_object_metadata_root_refuses(self):
         for value in (None, [], 'metadata'):
@@ -59,7 +59,7 @@ class ReportTests(unittest.TestCase):
         for status in ('blocked', 'in_progress', 'not_started'):
             changed = copy.deepcopy(tasks)
             changed['owner']['status'] = status
-            self.assertEqual(report.score(changed), 53)
+            self.assertEqual(report.score(changed), 56)
 
     def test_weights_must_total_one_hundred(self):
         self.task('pins')['weight'] += 1
@@ -126,11 +126,11 @@ class ReportTests(unittest.TestCase):
         self.rejects('invalid dependencies')
 
     def test_cycle_refuses(self):
-        self.task('host-flags')['depends_on'] = ['task-order']
+        self.task('task-order')['depends_on'] = ['launcher']
         self.rejects('dependency cycle')
 
     def test_complete_cannot_depend_on_incomplete(self):
-        self.task('engine-build')['depends_on'] = ['host-flags']
+        self.task('engine-build')['depends_on'] = ['task-order']
         self.rejects('incomplete prerequisite')
 
     def test_required_gate_cannot_disappear(self):
@@ -152,7 +152,7 @@ class ReportTests(unittest.TestCase):
     def test_report_is_deterministic_and_contains_no_ready_claim(self):
         first = report.render(self.data)
         self.assertEqual(first, report.render(self.data))
-        self.assertIn('57% (57/100 points)', first)
+        self.assertIn('60% (60/100 points)', first)
         self.assertIn('mod rewrites: NO', first)
         self.assertIn('CANNOT JOIN', first)
         self.assertIn('both finish refusals remain', first)

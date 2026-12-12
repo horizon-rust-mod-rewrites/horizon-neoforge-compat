@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **57/100. CANNOT JOIN.** Steps 12–16
-are done. Step 17 (`host-flags`) is next.
+join, and it awards no tracker points. **60/100. CANNOT JOIN.** Steps 12–17
+are done. Step 18 (`task-order`) is next.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-57/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–16 do not mean the rest is close. Do not add another no-point
+60/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–17 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -106,8 +106,8 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
     Do not redo it.
 16. **`enums` (3).** Done (hosted run 48959252916). **No server.**
     Do not redo it.
-17. **`host-flags` (3).** **No server. Strong. Parallel with 13–16.** Flag
-    files only. Tied to what the host implements, not a hand-written empty set.
+17. **`host-flags` (3).** Done (hosted run 48959252916). **No server.**
+    Do not redo it.
 18. **`task-order` (2).** **No server. Strong. Alone.** After 12 and 14–17.
     Failure, duplicates, out-of-order, timeout, epoch reset. No silent ack.
 19. **`content-transaction` (4).** **No server. Strong. Alone.** After 9.
