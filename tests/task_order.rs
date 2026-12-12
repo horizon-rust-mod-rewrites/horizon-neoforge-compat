@@ -2293,3 +2293,38 @@ fn repeated_on_outbound_send_failed_is_noop_and_bundle_replacement_closes_prior_
     assert_eq!(runner.state(), TaskRunnerState::Failed);
     assert_eq!(log.borrow().flag_clears, vec![3]);
 }
+
+#[test]
+fn constructor_rejects_config_file_task_with_pre_staged_files_and_closes_it() {
+    let log = Rc::new(RefCell::new(SharedHostLog::default()));
+    let mut pre_staged = ConfigFileTask::new(
+        1,
+        ConfigLocality::Remote,
+        TestConfigHost {
+            known: BTreeSet::from([NEOFORGE_SERVER_CONFIG.into()]),
+            caps: NeoForgeServerConfigCapabilities::default(),
+            log: Rc::clone(&log),
+        },
+        ConfigFileLimits::default(),
+    )
+    .unwrap();
+    pre_staged.receive(&valid_config_file_bytes()).unwrap();
+    assert_eq!(pre_staged.state(), config_files::ConfigFileState::Active);
+    assert_eq!(pre_staged.staged_count(), 1);
+
+    let err = ConfigurationTaskRunner::new(
+        1,
+        MINECRAFT,
+        PROTOCOL,
+        NEOFORGE,
+        ConfigurationTaskBundle::new().with_config_files(pre_staged),
+        TaskGraphPolicy::default(),
+        100,
+    )
+    .err();
+    assert_eq!(
+        err,
+        Some(Error::State("config file task not in initial state"))
+    );
+    assert_eq!(log.borrow().config_clears, vec![1]);
+}

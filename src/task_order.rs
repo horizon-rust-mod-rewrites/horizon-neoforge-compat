@@ -251,6 +251,7 @@ impl<H: RegistrySyncHost> SyncRegistriesAdapter for RegistrySync<H> {
 trait ConfigFilesAdapter {
     fn epoch(&self) -> u64;
     fn config_state(&self) -> ConfigFileState;
+    fn staged_count(&self) -> usize;
     fn receive(&mut self, body: &[u8]) -> Result<()>;
     fn commit_for_epoch(&mut self) -> Result<ConfigSyncOutcome>;
     fn close(&mut self);
@@ -262,6 +263,9 @@ impl<H: ConfigFileHost> ConfigFilesAdapter for ConfigFileTask<H> {
     }
     fn config_state(&self) -> ConfigFileState {
         ConfigFileTask::state(self)
+    }
+    fn staged_count(&self) -> usize {
+        ConfigFileTask::staged_count(self)
     }
     fn receive(&mut self, body: &[u8]) -> Result<()> {
         ConfigFileTask::receive(self, body)
@@ -582,7 +586,7 @@ impl ConfigurationTaskRunner {
             if t.epoch() != epoch {
                 return Err(Error::State("config file task epoch mismatch"));
             }
-            if t.config_state() != ConfigFileState::Active {
+            if t.config_state() != ConfigFileState::Active || t.staged_count() != 0 {
                 return Err(Error::State("config file task not in initial state"));
             }
         }
