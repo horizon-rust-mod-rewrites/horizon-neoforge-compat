@@ -1261,130 +1261,135 @@ fn lifetime_rotation_and_close_immediately_revoke_published_consumers() {
 
 #[test]
 fn task_order_runner_commits_content_and_revokes_on_later_stage_failure_and_reconnect() {
-    let fixture = MultiRegistryFixture::build(1, false);
-    let epoch = 1;
-
-    let sync = RegistrySync::new(epoch, fixture.make_host(), SyncLimits::default()).expect("sync");
-    let bundle = ConfigurationTaskBundle::new().with_registry_sync(sync);
-
-    let policy = TaskGraphPolicy {
-        required_tasks: BTreeSet::from([ConfigurationTaskId::SyncRegistries]),
-        deadlines: TaskOrderDeadlines::default(),
-    };
-    let mut runner =
-        ConfigurationTaskRunner::new(epoch, MINECRAFT, PROTOCOL, NEOFORGE, bundle, policy, 1_000)
+    let run_sync =
+        |epoch: u64, base_t: u64, fixture: &MultiRegistryFixture| -> ConfigurationTaskRunner {
+            let sync =
+                RegistrySync::new(epoch, fixture.make_host(), SyncLimits::default()).expect("sync");
+            let bundle = ConfigurationTaskBundle::new().with_registry_sync(sync);
+            let policy = TaskGraphPolicy {
+                required_tasks: BTreeSet::from([ConfigurationTaskId::SyncRegistries]),
+                deadlines: TaskOrderDeadlines::default(),
+            };
+            let mut runner = ConfigurationTaskRunner::new(
+                epoch, MINECRAFT, PROTOCOL, NEOFORGE, bundle, policy, base_t,
+            )
             .expect("runner");
 
-    // Complete modded query -> setup selecting all 3 frozen-registry channels.
-    let query = ModdedQuery {
-        phases: BTreeMap::new(),
-    }
-    .encode()
-    .expect("query encode");
-    let _query_reply = runner
-        .receive(QUERY_CHANNEL, &query, 1_010)
-        .expect("query reply");
-    let setup = ModdedSetup {
-        phases: BTreeMap::from([(
-            ConnectionProtocol::Configuration,
-            BTreeMap::from([
-                (
-                    id(registry_sync::START_CHANNEL),
-                    NetworkChannel {
-                        id: id(registry_sync::START_CHANNEL),
-                        chosen_version: registry_sync::VERSION.into(),
-                    },
-                ),
-                (
-                    id(registry_sync::SNAPSHOT_CHANNEL),
-                    NetworkChannel {
-                        id: id(registry_sync::SNAPSHOT_CHANNEL),
-                        chosen_version: registry_sync::VERSION.into(),
-                    },
-                ),
-                (
-                    id(registry_sync::COMPLETED_CHANNEL),
-                    NetworkChannel {
-                        id: id(registry_sync::COMPLETED_CHANNEL),
-                        chosen_version: registry_sync::VERSION.into(),
-                    },
-                ),
-            ]),
-        )]),
-    }
-    .encode()
-    .expect("setup encode");
-    runner
-        .receive(SETUP_CHANNEL, &setup, 1_020)
-        .expect("setup ok");
+            let query = ModdedQuery {
+                phases: BTreeMap::new(),
+            }
+            .encode()
+            .expect("query encode");
+            let _query_reply = runner
+                .receive(QUERY_CHANNEL, &query, base_t + 10)
+                .expect("query reply");
+            let setup = ModdedSetup {
+                phases: BTreeMap::from([(
+                    ConnectionProtocol::Configuration,
+                    BTreeMap::from([
+                        (
+                            id(registry_sync::START_CHANNEL),
+                            NetworkChannel {
+                                id: id(registry_sync::START_CHANNEL),
+                                chosen_version: registry_sync::VERSION.into(),
+                            },
+                        ),
+                        (
+                            id(registry_sync::SNAPSHOT_CHANNEL),
+                            NetworkChannel {
+                                id: id(registry_sync::SNAPSHOT_CHANNEL),
+                                chosen_version: registry_sync::VERSION.into(),
+                            },
+                        ),
+                        (
+                            id(registry_sync::COMPLETED_CHANNEL),
+                            NetworkChannel {
+                                id: id(registry_sync::COMPLETED_CHANNEL),
+                                chosen_version: registry_sync::VERSION.into(),
+                            },
+                        ),
+                    ]),
+                )]),
+            }
+            .encode()
+            .expect("setup encode");
+            runner
+                .receive(SETUP_CHANNEL, &setup, base_t + 20)
+                .expect("setup ok");
 
-    // Stage 1: SyncRegistries -> publishes across all bound inbound & outbound endpoints.
-    runner
-        .receive(
-            registry_sync::START_CHANNEL,
-            &start_bytes(&[
-                "minecraft:data_component_type",
-                "minecraft:item",
-                "minecraft:block",
-            ]),
-            1_030,
-        )
-        .expect("start ok");
-    runner
-        .receive(
-            registry_sync::SNAPSHOT_CHANNEL,
-            &snapshot_bytes(
-                "minecraft:data_component_type",
-                &[(5, "minecraft:custom_name")],
-                &[],
-            ),
-            1_040,
-        )
-        .expect("comp ok");
-    runner
-        .receive(
-            registry_sync::SNAPSHOT_CHANNEL,
-            &snapshot_bytes("minecraft:item", &[(6, "minecraft:stone")], &[]),
-            1_050,
-        )
-        .expect("item ok");
-    runner
-        .receive(
-            registry_sync::SNAPSHOT_CHANNEL,
-            &snapshot_bytes("minecraft:block", &[(7, "minecraft:stone")], &[]),
-            1_060,
-        )
-        .expect("block ok");
-    let acks = runner
-        .receive(registry_sync::COMPLETED_CHANNEL, &completed_bytes(), 1_070)
-        .expect("completed ok");
-    assert_eq!(acks.len(), 1);
-    assert_eq!(acks[0].channel, id(registry_sync::COMPLETED_CHANNEL));
-    assert!(acks[0].body.is_empty());
+            runner
+                .receive(
+                    registry_sync::START_CHANNEL,
+                    &start_bytes(&[
+                        "minecraft:data_component_type",
+                        "minecraft:item",
+                        "minecraft:block",
+                    ]),
+                    base_t + 30,
+                )
+                .expect("start ok");
+            runner
+                .receive(
+                    registry_sync::SNAPSHOT_CHANNEL,
+                    &snapshot_bytes(
+                        "minecraft:data_component_type",
+                        &[(5, "minecraft:custom_name")],
+                        &[],
+                    ),
+                    base_t + 40,
+                )
+                .expect("comp ok");
+            runner
+                .receive(
+                    registry_sync::SNAPSHOT_CHANNEL,
+                    &snapshot_bytes("minecraft:item", &[(6, "minecraft:stone")], &[]),
+                    base_t + 50,
+                )
+                .expect("item ok");
+            runner
+                .receive(
+                    registry_sync::SNAPSHOT_CHANNEL,
+                    &snapshot_bytes("minecraft:block", &[(7, "minecraft:stone")], &[]),
+                    base_t + 60,
+                )
+                .expect("block ok");
+            let acks = runner
+                .receive(
+                    registry_sync::COMPLETED_CHANNEL,
+                    &completed_bytes(),
+                    base_t + 70,
+                )
+                .expect("completed ok");
+            assert_eq!(acks.len(), 1);
+            assert_eq!(acks[0].channel, id(registry_sync::COMPLETED_CHANNEL));
+            assert!(acks[0].body.is_empty());
+            runner
+        };
 
-    // Live inbound & outbound endpoints are published for epoch 1.
-    assert_eq!(fixture.block_in.active_epoch(), Some(1));
-    assert_eq!(fixture.block_out.active_epoch(), Some(1));
+    // --- Epoch 1: publish content, then fail on a later-stage c:register while still active ---
+    let fixture1 = MultiRegistryFixture::build(1, false);
+    let mut runner1 = run_sync(1, 1_000, &fixture1);
+
+    assert_eq!(runner1.state(), TaskRunnerState::Configuring);
+    assert_eq!(fixture1.block_in.active_epoch(), Some(1));
+    assert_eq!(fixture1.block_out.active_epoch(), Some(1));
     assert_eq!(
-        fixture
+        fixture1
             .block_in
-            .translate_inbound(1, &fixture.lifetime, 7)
+            .translate_inbound(1, &fixture1.lifetime, 7)
             .expect("in"),
         (id("minecraft:stone"), 200, 0x2001)
     );
     assert_eq!(
-        fixture
+        fixture1
             .block_out
-            .translate_outbound(1, &fixture.lifetime, 200)
+            .translate_outbound(1, &fixture1.lifetime, 200)
             .expect("out"),
         (id("minecraft:stone"), 7, 0x2001)
     );
 
-    // Production finish refusal MUST remain intact even after content publication!
-    assert!(runner.finish_configuration(1_075).is_err());
-
-    // Trigger a later-stage failure (c:register without c:version) -> must
-    // poison the runner AND automatically revoke published content via clear_epoch!
+    // Trigger a later-stage failure (c:register without c:version) on the live runner ->
+    // must poison runner1 AND automatically revoke published content via clear_epoch!
     let bad_common_register = CommonRegister {
         version: 1,
         phase: Phase::Play,
@@ -1392,21 +1397,45 @@ fn task_order_runner_commits_content_and_revokes_on_later_stage_failure_and_reco
     }
     .encode()
     .expect("encode");
-    assert!(runner
+    assert!(runner1
         .receive("c:register", &bad_common_register, 1_080)
         .is_err());
-    assert_eq!(runner.state(), TaskRunnerState::Failed);
+    assert_eq!(runner1.state(), TaskRunnerState::Failed);
 
-    // Every previously published packet path MUST be revoked immediately.
-    for ep in fixture.all_endpoints() {
+    for ep in fixture1.all_endpoints() {
         assert_eq!(ep.active_epoch(), None);
     }
-    assert_eq!(fixture.block_in.revoke_calls(), vec![1]);
-    assert_eq!(fixture.block_out.revoke_calls(), vec![1]);
+    assert_eq!(fixture1.block_in.revoke_calls(), vec![1]);
+    assert_eq!(fixture1.block_out.revoke_calls(), vec![1]);
 
-    // Dropping the runner does not double-revoke epoch 1.
-    drop(runner);
-    assert_eq!(fixture.block_in.revoke_calls(), vec![1]);
+    // Dropping runner1 does not double-revoke epoch 1.
+    drop(runner1);
+    assert_eq!(fixture1.block_in.revoke_calls(), vec![1]);
+
+    // --- Epoch 2 reconnect: fresh host & runner publish cleanly, then finish_configuration refuses ---
+    let fixture2 = MultiRegistryFixture::build(2, false);
+    let mut runner2 = run_sync(2, 2_000, &fixture2);
+
+    assert_eq!(runner2.state(), TaskRunnerState::Configuring);
+    assert_eq!(fixture2.block_in.active_epoch(), Some(2));
+    assert_eq!(fixture2.block_out.active_epoch(), Some(2));
+    assert_eq!(
+        fixture2
+            .block_in
+            .translate_inbound(2, &fixture2.lifetime, 7)
+            .expect("in ep2"),
+        (id("minecraft:stone"), 200, 0x2001)
+    );
+
+    // Production finish refusal MUST remain intact even after content publication,
+    // and must revoke epoch 2 across all published endpoints.
+    assert!(runner2.finish_configuration(2_075).is_err());
+    assert_eq!(runner2.state(), TaskRunnerState::Failed);
+    for ep in fixture2.all_endpoints() {
+        assert_eq!(ep.active_epoch(), None);
+    }
+    assert_eq!(fixture2.block_in.revoke_calls(), vec![2]);
+    assert_eq!(fixture2.block_out.revoke_calls(), vec![2]);
 }
 
 #[test]
@@ -1816,4 +1845,210 @@ fn cross_host_prepared_batch_substitution_and_ready_revoke_semantics() {
         .expect("commit epoch 1 on host_a");
     assert_eq!(host_a.state(), ContentTransactionState::Published);
     assert!(host_a.is_published());
+}
+
+#[test]
+fn panic_isolation_in_finalize_commit_rollback_and_revoke() {
+    use horizon_neoforge_compat::registry::Snapshot;
+    use horizon_neoforge_compat::registry_sync::RegistrySyncHost;
+    use std::collections::BTreeMap;
+
+    struct CustomPanicConsumer {
+        inner: ObservableEndpoint,
+        panic_on_stage: bool,
+        panic_on_rollback: bool,
+        panic_on_finalize: bool,
+        panic_on_revoke: bool,
+    }
+
+    impl ContentPacketPathConsumer for CustomPanicConsumer {
+        fn path(&self) -> &PacketPath {
+            self.inner.path()
+        }
+        fn stage(&mut self, epoch: u64, table: &PublishedRegistryTable) -> Result<()> {
+            if self.panic_on_stage {
+                panic!("simulated stage panic");
+            }
+            self.inner.stage(epoch, table)
+        }
+        fn activate(&mut self, epoch: u64) -> Result<()> {
+            self.inner.activate(epoch)
+        }
+        fn rollback(&mut self, epoch: u64) {
+            self.inner.rollback(epoch);
+            if self.panic_on_rollback {
+                panic!("simulated rollback panic");
+            }
+        }
+        fn finalize_commit(&mut self, epoch: u64) {
+            self.inner.finalize_commit(epoch);
+            if self.panic_on_finalize {
+                panic!("simulated finalize_commit panic");
+            }
+        }
+        fn revoke_epoch(&mut self, epoch: u64) {
+            self.inner.revoke_epoch(epoch);
+            if self.panic_on_revoke {
+                panic!("simulated revoke_epoch panic");
+            }
+        }
+        fn active_epoch(&self) -> Option<u64> {
+            self.inner.active_epoch()
+        }
+    }
+
+    let make_inv = |gen_id: u64, paths: &[PacketPath]| {
+        SupportedContentInventory::new(
+            ContentLifetime::baseline(gen_id, "panic-iso").expect("life"),
+            ContentTransactionLimits::default(),
+            vec![SupportedRegistrySpec::new(
+                ContentDomain::Item,
+                true,
+                paths.iter().cloned(),
+                [
+                    ContentEntrySpec::both_ways("minecraft:stone", 10, 0x1111, "item:stone")
+                        .expect("entry"),
+                ],
+                AliasPolicy::RejectAll,
+            )
+            .expect("spec")],
+        )
+        .expect("inv")
+    };
+
+    let p_in = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Inbound,
+        "horizon:a_in",
+    )
+    .expect("path");
+    let p_out_1 = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Outbound,
+        "horizon:b_out",
+    )
+    .expect("path");
+    let p_out_2 = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Outbound,
+        "horizon:c_out",
+    )
+    .expect("path");
+    let paths = [p_in.clone(), p_out_1.clone(), p_out_2.clone()];
+
+    let snap = Snapshot::decode(&snapshot_bytes(
+        "minecraft:item",
+        &[(100, "minecraft:stone")],
+        &[],
+    ))
+    .expect("snap");
+    let mut staged = BTreeMap::new();
+    staged.insert(Id::parse("minecraft:item").expect("id"), snap);
+
+    // (a) Panic inside finalize_commit: caught, all bound consumers revoked, host poisoned (failure == None), unwinds cleanly.
+    {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let ep1 = ObservableEndpoint::new(p_in.clone(), log.clone());
+        let ep2 = ObservableEndpoint::new(p_out_1.clone(), log.clone());
+        let ep3 = ObservableEndpoint::new(p_out_2.clone(), log.clone());
+        let mut host = ContentTransactionHost::new(
+            make_inv(1, &paths),
+            vec![
+                Box::new(ep1.clone()),
+                Box::new(CustomPanicConsumer {
+                    inner: ep2.clone(),
+                    panic_on_stage: false,
+                    panic_on_rollback: false,
+                    panic_on_finalize: true,
+                    panic_on_revoke: false,
+                }),
+                Box::new(ep3.clone()),
+            ],
+        )
+        .expect("host");
+        let prepared = host.validate_content(1, &staged).expect("validate");
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = host.commit_atomically(1, prepared);
+        }));
+        assert!(res.is_err(), "finalize_commit panic must unwind");
+        assert_eq!(host.state(), ContentTransactionState::Poisoned);
+        assert!(!host.is_published());
+        assert_eq!(host.failure(), None);
+        assert_eq!(ep1.active_epoch(), None);
+        assert_eq!(ep2.active_epoch(), None);
+        assert_eq!(ep3.active_epoch(), None);
+    }
+
+    // (b) Panic inside rollback during unwind does not abort or block rollback of earlier consumers.
+    {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let ep1 = ObservableEndpoint::new(p_in.clone(), log.clone());
+        let ep2 = ObservableEndpoint::new(p_out_1.clone(), log.clone());
+        let ep3 = ObservableEndpoint::new(p_out_2.clone(), log.clone());
+        let mut host = ContentTransactionHost::new(
+            make_inv(2, &paths),
+            vec![
+                Box::new(ep1.clone()),
+                Box::new(CustomPanicConsumer {
+                    inner: ep2.clone(),
+                    panic_on_stage: false,
+                    panic_on_rollback: true,
+                    panic_on_finalize: false,
+                    panic_on_revoke: false,
+                }),
+                Box::new(CustomPanicConsumer {
+                    inner: ep3.clone(),
+                    panic_on_stage: true,
+                    panic_on_rollback: false,
+                    panic_on_finalize: false,
+                    panic_on_revoke: false,
+                }),
+            ],
+        )
+        .expect("host");
+        let prepared = host.validate_content(2, &staged).expect("validate");
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = host.commit_atomically(2, prepared);
+        }));
+        assert!(
+            res.is_err(),
+            "stage panic must unwind without double-panic abort"
+        );
+        assert_eq!(host.state(), ContentTransactionState::Poisoned);
+        assert_eq!(ep1.rollback_calls(), vec![2]);
+        assert_eq!(ep2.rollback_calls(), vec![2]);
+        assert_eq!(ep1.active_epoch(), None);
+    }
+
+    // (c) Panic inside revoke_epoch during close() does not abort or block revoking remaining consumers.
+    {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let ep1 = ObservableEndpoint::new(p_in.clone(), log.clone());
+        let ep2 = ObservableEndpoint::new(p_out_1.clone(), log.clone());
+        let ep3 = ObservableEndpoint::new(p_out_2.clone(), log.clone());
+        let mut host = ContentTransactionHost::new(
+            make_inv(3, &paths),
+            vec![
+                Box::new(ep1.clone()),
+                Box::new(CustomPanicConsumer {
+                    inner: ep2.clone(),
+                    panic_on_stage: false,
+                    panic_on_rollback: false,
+                    panic_on_finalize: false,
+                    panic_on_revoke: true,
+                }),
+                Box::new(ep3.clone()),
+            ],
+        )
+        .expect("host");
+        let prepared = host.validate_content(3, &staged).expect("validate");
+        host.commit_atomically(3, prepared).expect("commit");
+        host.close();
+        assert_eq!(host.state(), ContentTransactionState::Revoked);
+        assert_eq!(ep1.active_epoch(), None);
+        assert_eq!(ep2.active_epoch(), None);
+        assert_eq!(ep3.active_epoch(), None);
+        assert_eq!(ep1.revoke_calls(), vec![3]);
+        assert_eq!(ep3.revoke_calls(), vec![3]);
+    }
 }

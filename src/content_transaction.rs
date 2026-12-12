@@ -83,9 +83,10 @@ fn bounded_add(current: usize, added: usize, max: usize, label: &'static str) ->
 /// Exact host implementation/profile lifetime binding.
 ///
 /// Mirrors the exact baseline (`1.21.1` / `767` / `21.1.248`), requires a
-/// non-zero monotonic generation, and binds to a bounded host profile ID.
-/// Rotating the lifetime invalidates stale inventories and revokes any active
-/// published content snapshot.
+/// non-zero generation (conventionally monotonic across host reloads), and
+/// binds to a bounded host profile ID. Rotating the lifetime to any distinct
+/// value invalidates stale inventories and revokes any active published
+/// content snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContentLifetime {
     minecraft: String,
@@ -1092,7 +1093,9 @@ impl Drop for CommitRollbackGuard<'_> {
         }
         for path in self.touched.iter().rev() {
             if let Some(consumer) = self.host.consumers.get_mut(path) {
-                consumer.rollback(self.epoch);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    consumer.rollback(self.epoch);
+                }));
             }
         }
         self.host.active_snapshot = None;
@@ -1225,9 +1228,10 @@ impl ContentTransactionHost {
         self.consumers.get(path).map(AsRef::as_ref)
     }
 
-    /// Rotate the host's live [`ContentLifetime`]. If content is currently
-    /// published under the prior lifetime, immediately revokes all consumers
-    /// and poisons this host so stale mappings cannot survive a profile reload.
+    /// Rotate the host's live [`ContentLifetime`]. Any change to the lifetime
+    /// (generation, profile ID, or baseline) immediately revokes any active
+    /// consumers and poisons this host so stale mappings cannot survive a
+    /// profile reload.
     pub fn rotate_lifetime(&mut self, new_lifetime: ContentLifetime) {
         if matches!(self.inventory_state, ContentInventoryState::Unavailable(_)) {
             self.state = ContentTransactionState::Poisoned;
@@ -1307,7 +1311,9 @@ impl ContentTransactionHost {
     fn revoke_consumers_for_paths(&mut self, epoch: u64, paths: &BTreeSet<PacketPath>) {
         for path in paths {
             if let Some(consumer) = self.consumers.get_mut(path) {
-                consumer.revoke_epoch(epoch);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    consumer.revoke_epoch(epoch);
+                }));
             }
         }
     }
@@ -1626,10 +1632,24 @@ impl RegistrySyncHost for ContentTransactionHost {
         });
         guard.host.state = ContentTransactionState::Published;
         guard.disarm();
+        let mut finalize_panic: Option<Box<dyn std::any::Any + Send>> = None;
         for path in &finalize_paths {
             if let Some(consumer) = self.consumers.get_mut(path) {
-                consumer.finalize_commit(batch_epoch);
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    consumer.finalize_commit(batch_epoch);
+                })) {
+                    finalize_panic = Some(payload);
+                    break;
+                }
             }
+        }
+        if let Some(payload) = finalize_panic {
+            self.active_snapshot = None;
+            self.touched_epochs.remove(&batch_epoch);
+            self.revoke_consumers_for_paths(batch_epoch, &finalize_paths);
+            self.revoked_epochs.insert(batch_epoch);
+            self.state = ContentTransactionState::Poisoned;
+            std::panic::resume_unwind(payload);
         }
         Ok(())
     }
