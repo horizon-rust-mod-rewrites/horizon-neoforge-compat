@@ -1,9 +1,9 @@
-# Hosted validation for `host-flags` (`GOAL.md` Step 17 — 51/100 → 54/100)
+# Hosted validation for `host-flags` (`GOAL.md` Step 17 — 57/100 → 60/100)
 
 - Criterion closed: `host-flags` (`weight: 3`, `not_started` → `complete`)
-- Overall progress after closing `host-flags`: **54/100 (`CANNOT JOIN`)**
-- `Required configuration tasks and host behavior` moves to **8/16 (50.0%)** (`data-maps`, `enums`, and `task-order` remain open).
-- `task-order` remains `blocked` pending `data-maps` and `enums` (`GOAL.md` Steps 15–16); `launcher` remains `blocked` pending `task-order`.
+- Overall progress after closing `host-flags`: **60/100 (`CANNOT JOIN`)**
+- `Required configuration tasks and host behavior` moves to **14/16 (87.5%)** (`task-order` remains open).
+- `task-order` unblocks from `blocked` to `not_started`; `launcher` remains `blocked` pending `task-order`.
 - Both production finish refusals (`src/loader.rs::finish_configuration` and `early_configuration.rs::Endpoint::finish`) and default split/flag opt-outs remain in place; no Minecraft server was started or joined.
 
 ## Exact tested commit and run

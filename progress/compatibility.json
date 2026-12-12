@@ -504,18 +504,76 @@
           "id": "data-maps",
           "title": "Registry data-map tasks",
           "weight": 3,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-data-maps-hosted.md",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "integration/hosted-48958436817-core.txt",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "src/data_maps.rs",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "tests/data_maps.rs",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "provenance/data-maps.json",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            },
+            {
+              "path": "docs/DATA_MAPS.md",
+              "checkpoint_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf"
+            }
+          ],
           "depends_on": []
         },
         {
           "id": "enums",
           "title": "Extensible-enum task",
           "weight": 3,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-extensible-enums-hosted.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "integration/hosted-48959252916-core.txt",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "src/extensible_enums.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums_host.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums_loader.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "provenance/extensible-enums.json",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "docs/EXTENSIBLE_ENUMS.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            }
+          ],
           "depends_on": []
         },
         {
@@ -559,7 +617,7 @@
           "id": "task-order",
           "title": "Complete task ordering and reconnect lifecycle",
           "weight": 2,
-          "status": "blocked",
+          "status": "not_started",
           "acceptance": "Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment.",
           "evidence": [],
           "depends_on": [

@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **54/100. CANNOT JOIN.** Steps 12–14 and 17
-are done. Steps 15–16 (`data-maps`, `enums`) remain open before step 18 (`task-order`).
+join, and it awards no tracker points. **60/100. CANNOT JOIN.** Steps 12–17
+are done. Step 18 (`task-order`) is next.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-54/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6, 8–14, and 17 do not mean the rest is close. Do not add another no-point
+60/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–17 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -75,7 +75,7 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
 **Done as local or test-profile work (not tracker-complete):**
 
 1. **Enum inventory for the test profile.** Done locally. **No server.**
-   The `enums` row is still open (step 16).
+   The `enums` row is now closed by step 16 (hosted run 48959252916).
 2. **Stock configuration on the test profile.** Done locally. **No server.**
 3. **Test-only play.** Done against a scripted peer. **No server.**
 4. **The plug.** Public API exists. **No server.**
@@ -102,11 +102,10 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
 13. **`java-split` (2).** Done (`4eab2df`). **No server.** Do not redo it.
 14. **`config-files` (3).** Done (hosted run 48906740172). **No server.**
     Do not redo it.
-15. **`data-maps` (3).** **No server. Strong. Parallel with 13, 14, 16, 17.**
-    New task files only. "None mandatory on stock" does not close the row.
-16. **`enums` (3).** **No server. Strong. Parallel with 13, 14, 15, 17.**
-    Stay in the enum task files. Hosted CI, not a live world. The
-    test-profile inventory does not close this row.
+15. **`data-maps` (3).** Done (hosted run 48958436817). **No server.**
+    Do not redo it.
+16. **`enums` (3).** Done (hosted run 48959252916). **No server.**
+    Do not redo it.
 17. **`host-flags` (3).** Done (hosted run 48959252916). **No server.**
     Do not redo it.
 18. **`task-order` (2).** **No server. Strong. Alone.** After 12 and 14–17.
