@@ -1701,3 +1701,119 @@ fn revoke_unrelated_epoch_preserves_published_host_and_optional_consumers_stay_u
     assert_eq!(unavailable.state(), ContentTransactionState::Poisoned);
     assert!(unavailable.current_lifetime().is_none());
 }
+
+#[test]
+fn cross_host_prepared_batch_substitution_and_ready_revoke_semantics() {
+    use horizon_neoforge_compat::registry::Snapshot;
+    use horizon_neoforge_compat::registry_sync::RegistrySyncHost;
+    use std::collections::BTreeMap;
+
+    let life = ContentLifetime::baseline(1, "shared-profile").expect("lifetime");
+    let log_a = Rc::new(RefCell::new(Vec::new()));
+    let log_b = Rc::new(RefCell::new(Vec::new()));
+
+    let in_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Inbound,
+        "horizon:item_in",
+    )
+    .expect("path");
+    let out_path = PacketPath::new(
+        ContentDomain::Item,
+        PacketDirection::Outbound,
+        "horizon:item_out",
+    )
+    .expect("path");
+
+    // Host A supports minecraft:stone; Host B has the same ContentLifetime and PacketPaths
+    // but only supports minecraft:dirt.
+    let inv_a = SupportedContentInventory::new(
+        life.clone(),
+        ContentTransactionLimits::default(),
+        vec![SupportedRegistrySpec::new(
+            ContentDomain::Item,
+            true,
+            [in_path.clone(), out_path.clone()],
+            [
+                ContentEntrySpec::both_ways("minecraft:stone", 10, 0x1111, "item:stone")
+                    .expect("entry"),
+            ],
+            AliasPolicy::RejectAll,
+        )
+        .expect("spec a")],
+    )
+    .expect("inv a");
+
+    let inv_b = SupportedContentInventory::new(
+        life.clone(),
+        ContentTransactionLimits::default(),
+        vec![SupportedRegistrySpec::new(
+            ContentDomain::Item,
+            true,
+            [in_path.clone(), out_path.clone()],
+            [
+                ContentEntrySpec::both_ways("minecraft:dirt", 20, 0x2222, "item:dirt")
+                    .expect("entry"),
+            ],
+            AliasPolicy::RejectAll,
+        )
+        .expect("spec b")],
+    )
+    .expect("inv b");
+
+    let ep_b_in = ObservableEndpoint::new(in_path.clone(), log_b.clone());
+    let ep_b_out = ObservableEndpoint::new(out_path.clone(), log_b.clone());
+
+    let mut host_a = ContentTransactionHost::new(
+        inv_a,
+        vec![
+            Box::new(ObservableEndpoint::new(in_path.clone(), log_a.clone())),
+            Box::new(ObservableEndpoint::new(out_path.clone(), log_a.clone())),
+        ],
+    )
+    .expect("host a");
+
+    let mut host_b = ContentTransactionHost::new(
+        inv_b,
+        vec![Box::new(ep_b_in.clone()), Box::new(ep_b_out.clone())],
+    )
+    .expect("host b");
+
+    // 1. Revoking an unrelated epoch (99) while Ready must NOT brick host_a.
+    host_a.revoke_epoch(99);
+    assert_eq!(host_a.state(), ContentTransactionState::Ready);
+
+    let snap = Snapshot::decode(&snapshot_bytes(
+        "minecraft:item",
+        &[(100, "minecraft:stone")],
+        &[],
+    ))
+    .expect("decode snap");
+    let mut staged = BTreeMap::new();
+    staged.insert(Id::parse("minecraft:item").expect("id"), snap);
+
+    // Prepare on host_a for epoch 1, then attempt to substitute into host_b.
+    let prepared_a = host_a.validate_content(1, &staged).expect("validate on a");
+    let err = host_b
+        .commit_atomically(1, prepared_a)
+        .expect_err("cross-host batch substitution must be refused");
+    assert!(matches!(err, Error::State(_)));
+    assert_eq!(host_b.state(), ContentTransactionState::Poisoned);
+    assert_eq!(ep_b_in.stage_calls(), 0);
+    assert_eq!(ep_b_out.stage_calls(), 0);
+    assert_eq!(ep_b_in.active_epoch(), None);
+
+    // 2. rotate_lifetime on already-poisoned host_b preserves the original root-cause failure.
+    let original_err = host_b.failure().expect("original failure").clone();
+    host_b.rotate_lifetime(ContentLifetime::baseline(2, "shared-profile").expect("life 2"));
+    assert_eq!(host_b.state(), ContentTransactionState::Poisoned);
+    assert_eq!(host_b.failure(), Some(&original_err));
+
+    // 3. host_a can still commit epoch 1 cleanly after revoking unrelated epoch 99.
+    let prepared_a2 = host_a.validate_content(1, &staged).expect("validate on a2");
+    host_a
+        .commit_atomically(1, prepared_a2)
+        .expect("commit epoch 1 on host_a");
+    assert_eq!(host_a.state(), ContentTransactionState::Published);
+    assert!(host_a.is_published());
+}
