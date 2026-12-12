@@ -113,9 +113,9 @@ wiring belongs to `GOAL.md` step 18, `task-order`):
   `tests/extensible_enums_host.rs`, `docs/EXTENSIBLE_ENUMS.md`, `SHA256SUMS`).
   Does **not** modify `Loader`, the ordered owner, the Horizon patch, or either
   production finish refusal.
-- Offline synthetic tests only; no Minecraft server was started and no hosted
-  CI run has closed the `enums` tracker row yet. The `enums` row stays
-  `not_started` until a hosted run of this exact source exists. **48/100.
+- Offline synthetic tests only; no Minecraft server was started. Closed on
+  verified hosted run `48959252916` (commit `9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`;
+  see `docs/validation-extensible-enums-hosted.md`). Tracker moves to **57/100;
   CANNOT JOIN.** Both finish refusals and the default split/flag/enum opt-outs
   remain.
 
@@ -177,5 +177,6 @@ Limits, stated plainly:
   is that the test profile now answers from a sourced list, not an invented one.
 - Vanilla constant counts are not recorded: unextended entries carry no
   `ExtensionData`, and the patches do not list whole enums.
-- Not executed against Java or a real 21.1.248 server. The `enums` tracker row
-  stays `not_started`.
+- Not executed against Java or a real 21.1.248 server. This test-profile
+  inventory alone did not close the `enums` row; `enums` was closed by the
+  host-backed semantics above on verified hosted run `48959252916`.

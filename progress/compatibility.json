@@ -9,9 +9,9 @@
     "horizon": "ae632edf48f6cae3ba52a5c81523ec712488c9cc"
   },
   "last_engine_validation": {
-    "tested_sha": "0937b8bec6b33eb6697fecd4716f3a33c7609cbf",
-    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48958436817",
-    "retained_evidence": "integration/hosted-48958436817-full-check.txt"
+    "tested_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78",
+    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48959252916",
+    "retained_evidence": "integration/hosted-48959252916-full-check.txt"
   },
   "sections": [
     {
@@ -538,9 +538,42 @@
           "id": "enums",
           "title": "Extensible-enum task",
           "weight": 3,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "docs/validation-extensible-enums-hosted.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "integration/hosted-48959252916-core.txt",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "src/extensible_enums.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums_host.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "tests/extensible_enums_loader.rs",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "provenance/extensible-enums.json",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            },
+            {
+              "path": "docs/EXTENSIBLE_ENUMS.md",
+              "checkpoint_sha": "9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78"
+            }
+          ],
           "depends_on": []
         },
         {
