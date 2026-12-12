@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **60/100. CANNOT JOIN.** Steps 12–17
-are done. Step 18 (`task-order`) is next.
+join, and it awards no tracker points. **62/100. CANNOT JOIN.** Steps 12–18
+are done. Step 19 (`content-transaction`) is next.
 
 ## What to build
 
@@ -46,8 +46,8 @@ Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-60/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–17 do not mean the rest is close. Do not add another no-point
+62/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–18 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -70,7 +70,7 @@ Hosted GitHub Actions is not a Minecraft server.
 
 **One connection agent.** Steps 9–12, 18, 25, and 26–29 touch the owner, the
 loader, or the Horizon patch. Those are **Alone** and not parallel with each
-other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-order`) after 14–17.
+other. Steps 9–12 and 18 are done; the next **Alone** connection step is 25 (`launcher`) (and Step 19 `content-transaction` is the next **Alone** step).
 
 **Done as local or test-profile work (not tracker-complete):**
 
@@ -108,8 +108,8 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
     Do not redo it.
 17. **`host-flags` (3).** Done (hosted run 48959252916). **No server.**
     Do not redo it.
-18. **`task-order` (2).** **No server. Strong. Alone.** After 12 and 14–17.
-    Failure, duplicates, out-of-order, timeout, epoch reset. No silent ack.
+18. **`task-order` (2).** Done (hosted run 48981374910). **No server.**
+    Do not redo it.
 19. **`content-transaction` (4).** **No server. Strong. Alone.** After 9.
     Can start beside 10–12 only in new content files, not in the owner.
     Both ways or refused, with rollback. A decoded chunk is not this.

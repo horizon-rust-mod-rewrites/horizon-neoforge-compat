@@ -1,6 +1,6 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 60% (60/100 points).**
+**Evidence-backed checklist completion: 62% (62/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
@@ -17,8 +17,8 @@ Updated: 2026-12-12. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48959252916); [retained selected-engine evidence](integration/hosted-48959252916-full-check.txt).
+- Tested source SHA: `9a524a527a51e9299822db2df7a8ae376088206a`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/48981374910); [retained selected-engine evidence](integration/hosted-48981374910-full-check.txt).
 - See the exact checkpoint evidence for executed suites and counts. Retained bounded log tails are labelled as such, not complete artifacts. Selected engine suites are not all upstream tests; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
@@ -29,7 +29,7 @@ Updated: 2026-12-12. Rubric: v1.
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
 | Ordered production transport and split support | 20 / 20 | 100.0% |
-| Required configuration tasks and host behavior | 14 / 16 | 87.5% |
+| Required configuration tasks and host behavior | 16 / 16 | 100.0% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
 | Isolated live interoperability and completion proof | 0 / 10 | 0.0% |
@@ -80,7 +80,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `data-maps` — Registry data-map tasks | 3 | complete | Exact baseline data-map inventory/codecs and host semantic apply/ack behavior are implemented and tested. Evidence: [docs/validation-data-maps-hosted.md](docs/validation-data-maps-hosted.md) (checkpoint `0937b8b`); [integration/hosted-48958436817-core.txt](integration/hosted-48958436817-core.txt) (checkpoint `0937b8b`); [src/data_maps.rs](src/data_maps.rs) (checkpoint `0937b8b`); [tests/data_maps.rs](tests/data_maps.rs) (checkpoint `0937b8b`); [provenance/data-maps.json](provenance/data-maps.json) (checkpoint `0937b8b`); [docs/DATA_MAPS.md](docs/DATA_MAPS.md) (checkpoint `0937b8b`) |
 | `enums` — Extensible-enum task | 3 | complete | Exact enum codec/order and actual host enum semantics/equality are implemented and tested; no invented empty inventory. Evidence: [docs/validation-extensible-enums-hosted.md](docs/validation-extensible-enums-hosted.md) (checkpoint `9a4f22d`); [integration/hosted-48959252916-core.txt](integration/hosted-48959252916-core.txt) (checkpoint `9a4f22d`); [src/extensible_enums.rs](src/extensible_enums.rs) (checkpoint `9a4f22d`); [tests/extensible_enums_host.rs](tests/extensible_enums_host.rs) (checkpoint `9a4f22d`); [tests/extensible_enums.rs](tests/extensible_enums.rs) (checkpoint `9a4f22d`); [tests/extensible_enums_loader.rs](tests/extensible_enums_loader.rs) (checkpoint `9a4f22d`); [provenance/extensible-enums.json](provenance/extensible-enums.json) (checkpoint `9a4f22d`); [docs/EXTENSIBLE_ENUMS.md](docs/EXTENSIBLE_ENUMS.md) (checkpoint `9a4f22d`) |
 | `host-flags` — Host-owned implemented-feature inventory | 3 | complete | Capability/profile inventory is tied to implementation lifetime, enforced by host behavior and wired to real flag task; enabled peer/world names are not evidence. Prerequisites: `flag-primitive`, `owner`. Evidence: [docs/validation-host-flags-hosted.md](docs/validation-host-flags-hosted.md) (checkpoint `9a4f22d`); [integration/hosted-48959252916-core.txt](integration/hosted-48959252916-core.txt) (checkpoint `9a4f22d`); [src/feature_flags.rs](src/feature_flags.rs) (checkpoint `9a4f22d`); [tests/host_flags.rs](tests/host_flags.rs) (checkpoint `9a4f22d`); [provenance/feature-flags.json](provenance/feature-flags.json) (checkpoint `9a4f22d`); [docs/FEATURE_FLAGS.md](docs/FEATURE_FLAGS.md) (checkpoint `9a4f22d`) |
-| `task-order` — Complete task ordering and reconnect lifecycle | 2 | not started | Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment. Prerequisites: `routing`, `config-files`, `data-maps`, `enums`, `host-flags`, `transport-runtime`. No completion evidence yet. |
+| `task-order` — Complete task ordering and reconnect lifecycle | 2 | complete | Real baseline task graph, required-handler failure, duplicate/out-of-order/timeout and epoch reset cases execute without silent acknowledgment. Prerequisites: `routing`, `config-files`, `data-maps`, `enums`, `host-flags`, `transport-runtime`. Evidence: [docs/validation-task-order-hosted.md](docs/validation-task-order-hosted.md) (checkpoint `9a524a5`); [integration/hosted-48981374910-core.txt](integration/hosted-48981374910-core.txt) (checkpoint `9a524a5`); [src/task_order.rs](src/task_order.rs) (checkpoint `9a524a5`); [tests/task_order.rs](tests/task_order.rs) (checkpoint `9a524a5`); [provenance/stock-configuration-21.1.248.json](provenance/stock-configuration-21.1.248.json) (checkpoint `9a524a5`); [docs/TASK_ORDER.md](docs/TASK_ORDER.md) (checkpoint `9a524a5`) |
 
 ### Atomic bidirectional semantic content compatibility
 
@@ -100,7 +100,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | --- | ---: | --- | --- |
 | `engine-build` — Full patched actual-client and companion typecheck | 3 | complete | Full pinned actual client and wired companion typecheck; upstream locked graph unchanged except local dependency-free core. Evidence: [integration/hosted-46087704109-full-check.txt](integration/hosted-46087704109-full-check.txt) (checkpoint `fb0294b`) |
 | `engine-tests` — Selected actual-engine TCP and lifecycle regressions | 3 | complete | Recorded selected suites execute: 16 companion, 9 early, 14 protocol, 81 network-filter passed/3 ignored; not all upstream tests. Evidence: [integration/hosted-46087704109-full-check.txt](integration/hosted-46087704109-full-check.txt) (checkpoint `fb0294b`); [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`) |
-| `launcher` — Usable opt-in launcher/runtime wiring | 2 | blocked | Reproducible real entry-point/profile wiring with ownership and cleanup is exercised; not merely a standalone checker/patch. Preserve/renegotiate explicit profile on reconnect, transfer and reconfiguration; no vanilla fallback. Prerequisites: `owner`, `transport-runtime`, `task-order`. No completion evidence yet. |
+| `launcher` — Usable opt-in launcher/runtime wiring | 2 | not started | Reproducible real entry-point/profile wiring with ownership and cleanup is exercised; not merely a standalone checker/patch. Preserve/renegotiate explicit profile on reconnect, transfer and reconfiguration; no vanilla fallback. Prerequisites: `owner`, `transport-runtime`, `task-order`. No completion evidence yet. |
 
 ### Isolated live interoperability and completion proof
 
@@ -133,6 +133,8 @@ Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the olde
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-12, rubric v1: `task-order` moves to complete after verifying successful exact-source hosted run 48981374910 (`9a524a527a51e9299822db2df7a8ae376088206a`, PR #25 merge of `feat/step18-task-order`, artifact digest verified against GitHub: `sha256:072012e70c8dbea70b3b263efa1192b80618209dbea7e1675db15da7bbfd12bb`). Both jobs (`companion-preflight` 20s, `full-integration` 17m38s) and all core/full-integration suites passed (`tests/task_order.rs` 30/30 in both debug and release, `tests/host_flags.rs` 14/14, `tests/feature_flags.rs` 12/12, `tests/feature_flags_loader.rs` 13/13, `tests/config_files.rs` 14/14, `tests/data_maps.rs` 11/11, `tests/extensible_enums*.rs` 48/48, `37` isolated companion / `32` bridge / `13` early-config / `73` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `25` protocol-framing / `8` command-tree / `4` attribute tests; `18` patch structure tests). `Required configuration tasks and host behavior` reaches 16/16 (100.0%) and unblocks `launcher` to `not_started`. **60% → 62% complete.** No production finish gate removed, default split/flag/enum opt-outs remain disabled, and no Minecraft server started. Next: GOAL Step 19 (`content-transaction`).
 
 - 2026-12-12, rubric v1: `host-flags` moves to complete after verifying successful exact-source hosted run 48959252916 (`9a4f22d92c1b546bbc59d5ce6dcb0ae1fc501f78`, PR #19 merge of `feat/step17-host-flags`, artifact digest verified against GitHub: `sha256:976f26871619ac7f3f280966736206c4c0f25e10d62338d76873e8a17c4dbb32`). Both jobs (`companion-preflight` 19s, `full-integration` 17m44s) and all core/full-integration suites passed (`tests/host_flags.rs` 14/14 in both debug and release, `tests/feature_flags.rs` 12/12, `tests/feature_flags_loader.rs` 13/13, `37` isolated companion / `32` bridge / `13` early-config / `73` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `25` protocol-framing / `8` command-tree / `4` attribute tests; `18` patch structure tests). `Required configuration tasks and host behavior` reaches 14/16 (87.5%) and unblocks `task-order` to `not_started`. **57% → 60% complete.** No production finish gate removed, default split/flag/enum opt-outs remain disabled, and no Minecraft server started. Next: GOAL Step 18 (`task-order`).
 
