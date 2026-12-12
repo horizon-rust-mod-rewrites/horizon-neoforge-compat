@@ -3,8 +3,8 @@
 Read this before `NEXT_AGENT.md`, `AGENTS.md`, `README.md`, or `docs/HANDOFF.md`.
 Where those disagree with this file, this file wins. Older checkpoints are
 history. This file changes the goal only. It does not make the client able to
-join, and it awards no tracker points. **46/100. CANNOT JOIN.** Step 12 is
-done. Step 14 (`config-files`) is next (Steps 14–17 may run in parallel; Step 13 `java-split` is postponed, not done).
+join, and it awards no tracker points. **48/100. CANNOT JOIN.** Steps 12 and 13
+are done. Step 14 (`config-files`) is next (Steps 14–17 may run in parallel).
 
 ## What to build
 
@@ -42,12 +42,12 @@ protocols that pack needs: play-phase custom payloads **and split** (steps
 (19–24), then launcher and join (25–30). Do not start Create, Sable, or any
 other mod rewrite from this repo. Content mods wait until 19–24 exist.
 `neoforge:split` stays in steps 9–12 even though no mod names that channel.
-Step 13 (Java split) is postponed, not done. Fabric payloads through Sinytra
+Step 13 (Java split) is done. Fabric payloads through Sinytra
 and Simple Voice Chat's UDP voice path are outside this plug. Defer only
 custom `IConfigurationTask` handlers.
 
-46/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
-Steps 1–6 and 8–12 do not mean the rest is close. Do not add another no-point
+48/100 is the tracker in `COMPATIBILITY_PROGRESS.md`, not "one step left".
+Steps 1–6 and 8–13 do not mean the rest is close. Do not add another no-point
 owner regression, timer, or opted-out codec unless it is the current step.
 
 **Server rule.** A step marked **No server** is unit tests, a scripted peer,
@@ -99,9 +99,7 @@ other. Steps 9–12 are done; the next **Alone** connection step is 18 (`task-or
     Do not redo it.
 12. **`transport-runtime` (3).** Done (hosted run 48773459781). **No server.**
     Do not redo it.
-13. **`java-split` (2).** **No server. Parallel with 9–17**, in
-    `tests/reference` and the Java split harness only. **Strong** to open
-    the harness. **Weak ok** to add malformed and oversized cases after that.
+13. **`java-split` (2).** Done (`4eab2df`). **No server.** Do not redo it.
 14. **`config-files` (3).** **Now. No server. Strong. Parallel with 13, 15, 16,
     17.** New task files only, not the owner or the patch. Known names only.
     Refuse semantics the host cannot enforce.

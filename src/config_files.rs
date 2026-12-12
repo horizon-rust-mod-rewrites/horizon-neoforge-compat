@@ -537,12 +537,29 @@ impl NeoForgeServerConfig {
             {
                 return Err(Error::Invalid("neoforge-server.toml key"));
             }
-            let canonical_key: &'static str = match key {
-                "removeErroringBlockEntities" => "removeErroringBlockEntities",
-                "removeErroringEntities" => "removeErroringEntities",
-                "fullBoundingBoxLadders" => "fullBoundingBoxLadders",
-                "permissionHandler" => "permissionHandler",
-                "advertiseDedicatedServerToLan" => "advertiseDedicatedServerToLan",
+            enum Field {
+                RemoveErroringBlockEntities,
+                RemoveErroringEntities,
+                FullBoundingBoxLadders,
+                PermissionHandler,
+                AdvertiseDedicatedServerToLan,
+            }
+            let (canonical_key, field): (&'static str, Field) = match key {
+                "removeErroringBlockEntities" => (
+                    "removeErroringBlockEntities",
+                    Field::RemoveErroringBlockEntities,
+                ),
+                "removeErroringEntities" => {
+                    ("removeErroringEntities", Field::RemoveErroringEntities)
+                }
+                "fullBoundingBoxLadders" => {
+                    ("fullBoundingBoxLadders", Field::FullBoundingBoxLadders)
+                }
+                "permissionHandler" => ("permissionHandler", Field::PermissionHandler),
+                "advertiseDedicatedServerToLan" => (
+                    "advertiseDedicatedServerToLan",
+                    Field::AdvertiseDedicatedServerToLan,
+                ),
                 _ => {
                     return Err(Error::UnsupportedTask(format!(
                         "{NEOFORGE_SERVER_CONFIG}: unsupported key"
@@ -552,23 +569,22 @@ impl NeoForgeServerConfig {
             if !seen.insert(canonical_key) {
                 return Err(Error::Duplicate(canonical_key.to_owned()));
             }
-            match canonical_key {
-                "removeErroringBlockEntities" => {
+            match field {
+                Field::RemoveErroringBlockEntities => {
                     config.remove_erroring_block_entities = parse_toml_bool(val)?;
                 }
-                "removeErroringEntities" => {
+                Field::RemoveErroringEntities => {
                     config.remove_erroring_entities = parse_toml_bool(val)?;
                 }
-                "fullBoundingBoxLadders" => {
+                Field::FullBoundingBoxLadders => {
                     config.full_bounding_box_ladders = parse_toml_bool(val)?;
                 }
-                "permissionHandler" => {
+                Field::PermissionHandler => {
                     config.permission_handler = parse_toml_string(val)?;
                 }
-                "advertiseDedicatedServerToLan" => {
+                Field::AdvertiseDedicatedServerToLan => {
                     config.advertise_dedicated_server_to_lan = parse_toml_bool(val)?;
                 }
-                _ => unreachable!("canonical_key matched above"),
             }
         }
         Ok(config)

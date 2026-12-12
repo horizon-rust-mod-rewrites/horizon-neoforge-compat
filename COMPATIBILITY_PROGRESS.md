@@ -1,6 +1,6 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 46% (46/100 points).**
+**Evidence-backed checklist completion: 48% (48/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
@@ -28,7 +28,7 @@ Updated: 2026-12-11. Rubric: v1.
 | --- | ---: | ---: |
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
 | Negotiation, routing and diagnostics | 12 / 12 | 100.0% |
-| Ordered production transport and split support | 18 / 20 | 90.0% |
+| Ordered production transport and split support | 20 / 20 | 100.0% |
 | Required configuration tasks and host behavior | 2 / 16 | 12.5% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
 | Actual engine validation and usable integration | 6 / 8 | 75.0% |
@@ -68,7 +68,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `split-authority` — Negotiated bidirectional split authority | 2 | complete | Actual selected setup plus real host handlers grants both needed directions per epoch; no registration/threshold inference. Prerequisites: `owner`. Evidence: [docs/validation-split-authority-hosted.md](docs/validation-split-authority-hosted.md) (checkpoint `4e314d2`); [integration/hosted-47733949661-full-check.txt](integration/hosted-47733949661-full-check.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-companion-isolated.txt](integration/hosted-47733949661-companion-isolated.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-core.txt](integration/hosted-47733949661-core.txt) (checkpoint `4e314d2`); [integration/hosted-47733949661-patch.txt](integration/hosted-47733949661-patch.txt) (checkpoint `4e314d2`); [integration/local-negative-split-authority-play.txt](integration/local-negative-split-authority-play.txt) (checkpoint `4e314d2`) |
 | `transport-budgets` — Connection-wide bounded admission and idle expiry | 3 | complete | Whole-traffic/pending budgets, idle assembly deadline, fallible whole-batch atomic admission and serialized output are enforced by real owner. Prerequisites: `owner`, `assembly`, `splitter`. Evidence: [docs/validation-transport-budgets-hosted.md](docs/validation-transport-budgets-hosted.md) (checkpoint `bd64518`); [integration/hosted-47811163134-full-check.txt](integration/hosted-47811163134-full-check.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-companion-isolated.txt](integration/hosted-47811163134-companion-isolated.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-core.txt](integration/hosted-47811163134-core.txt) (checkpoint `bd64518`); [integration/hosted-47811163134-patch.txt](integration/hosted-47811163134-patch.txt) (checkpoint `bd64518`); [integration/local-negative-transport-budgets.txt](integration/local-negative-transport-budgets.txt) (checkpoint `bd64518`) |
 | `transport-runtime` — Production ingress/emission and awaited completion | 3 | complete | Actual ingress and direct framing route are enabled only with authority; dispatch/write completion is awaited; failures close socket and reset Loader without ack. Prerequisites: `split-authority`, `transport-budgets`. Evidence: [docs/validation-transport-runtime-hosted.md](docs/validation-transport-runtime-hosted.md) (checkpoint `9f38a48`); [integration/hosted-48773459781-full-check.txt](integration/hosted-48773459781-full-check.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-companion-isolated.txt](integration/hosted-48773459781-companion-isolated.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-core.txt](integration/hosted-48773459781-core.txt) (checkpoint `9f38a48`); [integration/hosted-48773459781-patch.txt](integration/hosted-48773459781-patch.txt) (checkpoint `9f38a48`) |
-| `java-split` — Java split codec/transport interoperability | 2 | not started | Pinned independent Java split reference and malformed/limit/threshold cases validate both directions against Rust. No completion evidence yet. |
+| `java-split` — Java split codec/transport interoperability | 2 | complete | Pinned independent Java split reference and malformed/limit/threshold cases validate both directions against Rust. Evidence: [tests/reference/split-results.json](tests/reference/split-results.json) (checkpoint `4eab2df`); [tests/reference/split-validation.txt](tests/reference/split-validation.txt) (checkpoint `4eab2df`); [docs/java-split-reference.md](docs/java-split-reference.md) (checkpoint `4eab2df`) |
 
 ### Required configuration tasks and host behavior
 
@@ -133,6 +133,8 @@ Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the olde
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-11, rubric v1: `java-split` moves to complete after executing the pinned Java 21 / official Minecraft 1.21.1 / source-extracted NeoForge 21.1.248 split differential suite against the release `split-reference` binary (`4eab2df0edacc292c601e36ac950130c50f80387`). Passed 8 upstream `CompressionDecoder`/`determineMaxPayloadSize` threshold checks, 95 `SplitPacketPayload.STREAM_CODEC` round-trips, 2 literal wire anchors, 84 Rust-to-Java cases (58 multi-part), 38 Java-to-Rust cases (26 multi-part, 24 exact part-for-part wire matches), consecutive back-to-back reassembly in both directions, 283 shared malformed/truncation rejections, 14 explicitly classified policy/allocator divergences, 13 Rust writer boundary refusals, and 256 smoke inputs. `Ordered production transport and split support` reaches 20/20 (100.0%). **46% → 48% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: GOAL Steps 14–17 starting with Step 14 (`config-files`).
 
 - 2026-12-07, rubric v1: `split-authority` moves to complete after verifying successful exact-source hosted run 47733949661 (`4e314d2903bff96b3590d400722ccac59388b33a`, artifact digest verified against GitHub: `sha256:a6c3838cb4c32a3d0244c39d65fc5f104e5620c45db5fdfb8d9600d2a7f087e7`). Both jobs and all full-integration suites passed (`36` isolated companion / `32` bridge / `12` early-config / `64` ordered-owner [2 live ignored] / `81` network-filter [3 ignored] / `23` protocol-framing / `8` command-tree / `4` attribute tests; `16` patch structure tests), plus 6 local negative mutations. `transport-runtime` remains blocked pending `transport-budgets`. **38% → 40% complete.** No production finish gate removed, default split/flag opt-outs remain disabled, and no Minecraft server started. Next: GOAL step 11 (`transport-budgets`).
 
