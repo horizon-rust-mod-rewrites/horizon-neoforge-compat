@@ -406,9 +406,22 @@
           "id": "java-split",
           "title": "Java split codec/transport interoperability",
           "weight": 2,
-          "status": "not_started",
+          "status": "complete",
           "acceptance": "Pinned independent Java split reference and malformed/limit/threshold cases validate both directions against Rust.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "tests/reference/split-results.json",
+              "checkpoint_sha": "4eab2df0edacc292c601e36ac950130c50f80387"
+            },
+            {
+              "path": "tests/reference/split-validation.txt",
+              "checkpoint_sha": "4eab2df0edacc292c601e36ac950130c50f80387"
+            },
+            {
+              "path": "docs/java-split-reference.md",
+              "checkpoint_sha": "4eab2df0edacc292c601e36ac950130c50f80387"
+            }
+          ],
           "depends_on": []
         }
       ]
