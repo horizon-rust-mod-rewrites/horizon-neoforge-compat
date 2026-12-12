@@ -1,0 +1,1399 @@
+use horizon_neoforge_compat::{
+    codec::{CommonRegister, Id, Phase},
+    content_transaction::{
+        AliasPolicy, ContentDependency, ContentDomain, ContentEntrySpec, ContentInventoryState,
+        ContentInventoryUnavailableReason, ContentLifetime, ContentPacketPathConsumer,
+        ContentTransactionHost, ContentTransactionLimits, ContentTransactionState, PacketDirection,
+        PacketPath, PacketPathEndpoint, PublishedRegistryTable, SupportedContentInventory,
+        SupportedRegistrySpec,
+    },
+    modded::{
+        ConnectionProtocol, ModdedQuery, ModdedSetup, NetworkChannel, QUERY_CHANNEL, SETUP_CHANNEL,
+    },
+    registry::Snapshot,
+    registry_sync::{
+        self, FrozenRegistrySyncCompletedPayload, FrozenRegistrySyncStartPayload, RegistrySync,
+        RegistrySyncHost, SyncLimits, SyncState,
+    },
+    task_order::{
+        ConfigurationTaskBundle, ConfigurationTaskId, ConfigurationTaskRunner, TaskGraphPolicy,
+        TaskOrderDeadlines, TaskRunnerState,
+    },
+    Error, Result, MINECRAFT, NEOFORGE, PROTOCOL,
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
+};
+
+fn id(s: &str) -> Id {
+    Id::parse(s).expect("valid identifier")
+}
+
+fn path(domain: ContentDomain, direction: PacketDirection, path_id: &str) -> PacketPath {
+    PacketPath::new(domain, direction, path_id).expect("valid packet path")
+}
+
+fn entry(name: &str, local_id: u32, fp: u64, tag: &str) -> ContentEntrySpec {
+    ContentEntrySpec::both_ways(name, local_id, fp, tag).expect("valid content entry")
+}
+
+fn snapshot_bytes(reg: &str, entries: &[(i32, &str)], aliases: &[(&str, &str)]) -> Vec<u8> {
+    let snap = Snapshot {
+        registry: id(reg),
+        ids: entries.iter().map(|(k, v)| (*k, id(v))).collect(),
+        aliases: aliases.iter().map(|(f, t)| (id(f), id(t))).collect(),
+    };
+    snap.encode().expect("valid snapshot encode")
+}
+
+fn start_bytes(regs: &[&str]) -> Vec<u8> {
+    FrozenRegistrySyncStartPayload {
+        to_access: regs.iter().map(|r| id(r)).collect(),
+    }
+    .encode()
+    .expect("valid start encode")
+}
+
+fn completed_bytes() -> Vec<u8> {
+    FrozenRegistrySyncCompletedPayload.encode()
+}
+
+/// Shared observable wrapper around [`PacketPathEndpoint`] so tests can inspect
+/// live inbound/outbound packet paths and inject stage/activate failures or panics.
+#[derive(Clone)]
+struct ObservableEndpoint {
+    inner: Rc<RefCell<ObservableEndpointState>>,
+    path: PacketPath,
+}
+
+struct ObservableEndpointState {
+    endpoint: PacketPathEndpoint,
+    stage_calls: usize,
+    activate_calls: usize,
+    rollback_calls: Vec<u64>,
+    revoke_calls: Vec<u64>,
+    fail_stage: bool,
+    fail_activate: bool,
+    panic_stage: bool,
+    panic_activate: bool,
+    event_log: Rc<RefCell<Vec<String>>>,
+}
+
+impl ObservableEndpoint {
+    fn new(path: PacketPath, event_log: Rc<RefCell<Vec<String>>>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(ObservableEndpointState {
+                endpoint: PacketPathEndpoint::new(path.clone()),
+                stage_calls: 0,
+                activate_calls: 0,
+                rollback_calls: Vec::new(),
+                revoke_calls: Vec::new(),
+                fail_stage: false,
+                fail_activate: false,
+                panic_stage: false,
+                panic_activate: false,
+                event_log,
+            })),
+            path,
+        }
+    }
+
+    fn set_fail_stage(&self) {
+        self.inner.borrow_mut().fail_stage = true;
+    }
+
+    fn set_fail_activate(&self) {
+        self.inner.borrow_mut().fail_activate = true;
+    }
+
+    fn set_panic_stage(&self) {
+        self.inner.borrow_mut().panic_stage = true;
+    }
+
+    fn set_panic_activate(&self) {
+        self.inner.borrow_mut().panic_activate = true;
+    }
+
+    fn active_epoch(&self) -> Option<u64> {
+        self.inner.borrow().endpoint.active_epoch()
+    }
+
+    fn has_staged(&self) -> bool {
+        self.inner.borrow().endpoint.has_staged()
+    }
+
+    fn stage_calls(&self) -> usize {
+        self.inner.borrow().stage_calls
+    }
+
+    fn activate_calls(&self) -> usize {
+        self.inner.borrow().activate_calls
+    }
+
+    fn rollback_calls(&self) -> Vec<u64> {
+        self.inner.borrow().rollback_calls.clone()
+    }
+
+    fn revoke_calls(&self) -> Vec<u64> {
+        self.inner.borrow().revoke_calls.clone()
+    }
+
+    fn translate_inbound(
+        &self,
+        epoch: u64,
+        lifetime: &ContentLifetime,
+        server_id: i32,
+    ) -> Result<(Id, u32, u64)> {
+        let borrow = self.inner.borrow();
+        let e = borrow
+            .endpoint
+            .translate_inbound(epoch, lifetime, server_id)?;
+        Ok((e.id.clone(), e.local_id, e.semantic_fingerprint))
+    }
+
+    fn translate_outbound(
+        &self,
+        epoch: u64,
+        lifetime: &ContentLifetime,
+        local_id: u32,
+    ) -> Result<(Id, i32, u64)> {
+        let borrow = self.inner.borrow();
+        let e = borrow
+            .endpoint
+            .translate_outbound(epoch, lifetime, local_id)?;
+        Ok((e.id.clone(), e.server_id, e.semantic_fingerprint))
+    }
+}
+
+impl ContentPacketPathConsumer for ObservableEndpoint {
+    fn path(&self) -> &PacketPath {
+        &self.path
+    }
+
+    fn stage(&mut self, epoch: u64, table: &PublishedRegistryTable) -> Result<()> {
+        let mut s = self.inner.borrow_mut();
+        s.stage_calls += 1;
+        s.event_log
+            .borrow_mut()
+            .push(format!("stage:{}", self.path.path_id));
+        if s.panic_stage {
+            panic!("synthetic stage panic on {}", self.path.path_id);
+        }
+        if s.fail_stage {
+            return Err(Error::Handler(format!(
+                "synthetic stage failure on {}",
+                self.path.path_id
+            )));
+        }
+        s.endpoint.stage(epoch, table)
+    }
+
+    fn activate(&mut self, epoch: u64) -> Result<()> {
+        let mut s = self.inner.borrow_mut();
+        s.activate_calls += 1;
+        s.event_log
+            .borrow_mut()
+            .push(format!("activate:{}", self.path.path_id));
+        if s.panic_activate {
+            panic!("synthetic activate panic on {}", self.path.path_id);
+        }
+        if s.fail_activate {
+            return Err(Error::Handler(format!(
+                "synthetic activate failure on {}",
+                self.path.path_id
+            )));
+        }
+        s.endpoint.activate(epoch)
+    }
+
+    fn rollback(&mut self, epoch: u64) {
+        let mut s = self.inner.borrow_mut();
+        s.rollback_calls.push(epoch);
+        s.event_log
+            .borrow_mut()
+            .push(format!("rollback:{}", self.path.path_id));
+        s.endpoint.rollback(epoch);
+    }
+
+    fn revoke_epoch(&mut self, epoch: u64) {
+        let mut s = self.inner.borrow_mut();
+        s.revoke_calls.push(epoch);
+        s.event_log
+            .borrow_mut()
+            .push(format!("revoke:{}", self.path.path_id));
+        s.endpoint.revoke_epoch(epoch);
+    }
+
+    fn active_epoch(&self) -> Option<u64> {
+        self.inner.borrow().endpoint.active_epoch()
+    }
+}
+
+struct MultiRegistryFixture {
+    lifetime: ContentLifetime,
+    inventory: SupportedContentInventory,
+    block_in: ObservableEndpoint,
+    block_out: ObservableEndpoint,
+    item_in: ObservableEndpoint,
+    item_out: ObservableEndpoint,
+    comp_in: ObservableEndpoint,
+    comp_out: ObservableEndpoint,
+    entity_in: ObservableEndpoint,
+    entity_out: ObservableEndpoint,
+    event_log: Rc<RefCell<Vec<String>>>,
+}
+
+impl MultiRegistryFixture {
+    fn build(generation: u64, allow_block_alias: bool) -> Self {
+        let lifetime = ContentLifetime::baseline(generation, "horizon-modpack-profile")
+            .expect("valid baseline lifetime");
+        let event_log = Rc::new(RefCell::new(Vec::new()));
+
+        let block_in_path = path(
+            ContentDomain::Block,
+            PacketDirection::Inbound,
+            "minecraft:level_chunk_with_light",
+        );
+        let block_out_path = path(
+            ContentDomain::Block,
+            PacketDirection::Outbound,
+            "minecraft:use_item_on",
+        );
+        let item_in_path = path(
+            ContentDomain::Item,
+            PacketDirection::Inbound,
+            "minecraft:container_set_slot",
+        );
+        let item_out_path = path(
+            ContentDomain::Item,
+            PacketDirection::Outbound,
+            "minecraft:container_click",
+        );
+        let comp_in_path = path(
+            ContentDomain::DataComponentType,
+            PacketDirection::Inbound,
+            "minecraft:item_component_decode",
+        );
+        let comp_out_path = path(
+            ContentDomain::DataComponentType,
+            PacketDirection::Outbound,
+            "minecraft:item_component_encode",
+        );
+        let entity_in_path = path(
+            ContentDomain::EntityType,
+            PacketDirection::Inbound,
+            "minecraft:add_entity",
+        );
+        let entity_out_path = path(
+            ContentDomain::EntityType,
+            PacketDirection::Outbound,
+            "minecraft:interact",
+        );
+
+        let block_alias_policy = if allow_block_alias {
+            let mut map = BTreeMap::new();
+            map.insert(id("create:legacy_andesite"), id("create:andesite_casing"));
+            AliasPolicy::ExplicitMap(map)
+        } else {
+            AliasPolicy::RejectAll
+        };
+
+        let comp_spec = SupportedRegistrySpec::new(
+            ContentDomain::DataComponentType,
+            true,
+            [comp_in_path.clone(), comp_out_path.clone()],
+            [entry(
+                "minecraft:custom_name",
+                10,
+                0xC001,
+                "comp-custom-name",
+            )],
+            AliasPolicy::RejectAll,
+        )
+        .expect("comp spec");
+
+        let item_spec = SupportedRegistrySpec::new(
+            ContentDomain::Item,
+            true,
+            [item_in_path.clone(), item_out_path.clone()],
+            [
+                entry("minecraft:stone", 100, 0x1001, "item-stone"),
+                entry("create:andesite_casing", 101, 0x1002, "item-andesite").with_dependency(
+                    ContentDependency::parse(
+                        "minecraft:data_component_type",
+                        "minecraft:custom_name",
+                    )
+                    .expect("dep"),
+                ),
+            ],
+            AliasPolicy::RejectAll,
+        )
+        .expect("item spec");
+
+        let block_spec = SupportedRegistrySpec::new(
+            ContentDomain::Block,
+            true,
+            [block_in_path.clone(), block_out_path.clone()],
+            [
+                entry("minecraft:stone", 200, 0x2001, "block-stone"),
+                entry("create:andesite_casing", 201, 0x2002, "block-andesite").with_dependency(
+                    ContentDependency::parse("minecraft:item", "create:andesite_casing")
+                        .expect("dep"),
+                ),
+            ],
+            block_alias_policy,
+        )
+        .expect("block spec");
+
+        let entity_spec = SupportedRegistrySpec::new(
+            ContentDomain::EntityType,
+            false,
+            [entity_in_path.clone(), entity_out_path.clone()],
+            [entry("minecraft:pig", 300, 0x3001, "entity-pig")],
+            AliasPolicy::RejectAll,
+        )
+        .expect("entity spec");
+
+        let inventory = SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![comp_spec, item_spec, block_spec, entity_spec],
+        )
+        .expect("valid inventory");
+
+        Self {
+            lifetime,
+            inventory,
+            block_in: ObservableEndpoint::new(block_in_path, event_log.clone()),
+            block_out: ObservableEndpoint::new(block_out_path, event_log.clone()),
+            item_in: ObservableEndpoint::new(item_in_path, event_log.clone()),
+            item_out: ObservableEndpoint::new(item_out_path, event_log.clone()),
+            comp_in: ObservableEndpoint::new(comp_in_path, event_log.clone()),
+            comp_out: ObservableEndpoint::new(comp_out_path, event_log.clone()),
+            entity_in: ObservableEndpoint::new(entity_in_path, event_log.clone()),
+            entity_out: ObservableEndpoint::new(entity_out_path, event_log.clone()),
+            event_log,
+        }
+    }
+
+    fn make_host(&self) -> ContentTransactionHost {
+        let consumers: Vec<Box<dyn ContentPacketPathConsumer>> = vec![
+            Box::new(self.block_in.clone()),
+            Box::new(self.block_out.clone()),
+            Box::new(self.item_in.clone()),
+            Box::new(self.item_out.clone()),
+            Box::new(self.comp_in.clone()),
+            Box::new(self.comp_out.clone()),
+            Box::new(self.entity_in.clone()),
+            Box::new(self.entity_out.clone()),
+        ];
+        ContentTransactionHost::new(self.inventory.clone(), consumers).expect("valid host")
+    }
+
+    fn all_endpoints(&self) -> [&ObservableEndpoint; 8] {
+        [
+            &self.block_in,
+            &self.block_out,
+            &self.item_in,
+            &self.item_out,
+            &self.comp_in,
+            &self.comp_out,
+            &self.entity_in,
+            &self.entity_out,
+        ]
+    }
+}
+
+#[test]
+fn content_lifetime_enforces_exact_baseline_and_profile_bounds() {
+    assert!(ContentLifetime::baseline(1, "horizon-21.1.248").is_ok());
+
+    assert!(matches!(
+        ContentLifetime::new("1.21.2", PROTOCOL, NEOFORGE, 1, "p"),
+        Err(Error::UnsupportedBaseline { .. })
+    ));
+    assert!(matches!(
+        ContentLifetime::new(MINECRAFT, 768, NEOFORGE, 1, "p"),
+        Err(Error::UnsupportedBaseline { .. })
+    ));
+    assert!(matches!(
+        ContentLifetime::new(MINECRAFT, PROTOCOL, "21.1.249", 1, "p"),
+        Err(Error::UnsupportedBaseline { .. })
+    ));
+    assert_eq!(
+        ContentLifetime::baseline(0, "p"),
+        Err(Error::Invalid(
+            "content lifetime generation must be non-zero"
+        ))
+    );
+    assert_eq!(
+        ContentLifetime::baseline(1, ""),
+        Err(Error::Invalid("content profile id"))
+    );
+    assert_eq!(
+        ContentLifetime::baseline(1, "has space"),
+        Err(Error::Invalid("content profile id"))
+    );
+    assert_eq!(
+        ContentLifetime::baseline(1, "a".repeat(129)),
+        Err(Error::Limit("content profile id"))
+    );
+}
+
+#[test]
+fn unavailable_host_refuses_even_empty_registry_sync() {
+    let host =
+        ContentTransactionHost::unavailable(ContentInventoryUnavailableReason::HostNotInitialized);
+    assert_eq!(
+        host.inventory_state(),
+        &ContentInventoryState::Unavailable(ContentInventoryUnavailableReason::HostNotInitialized)
+    );
+    assert!(host.supported_registries().is_err());
+
+    let mut sync = RegistrySync::new(1, host, SyncLimits::default()).expect("sync");
+    let err = sync.start(&start_bytes(&[])).expect_err("must refuse");
+    assert_eq!(err, Error::State("host content inventory is unavailable"));
+    assert_eq!(sync.state(), SyncState::Poisoned);
+}
+
+#[test]
+fn inventory_rejects_implicit_empty_and_known_empty_accepts_only_empty_sync() {
+    let lifetime = ContentLifetime::baseline(1, "empty-profile").expect("lifetime");
+    assert!(matches!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![]
+        ),
+        Err(Error::Invalid(_))
+    ));
+
+    let empty_inv =
+        SupportedContentInventory::known_empty(lifetime, ContentTransactionLimits::default())
+            .expect("known empty");
+    let host = ContentTransactionHost::new(empty_inv.clone(), vec![]).expect("empty host");
+    let mut sync = RegistrySync::new(1, host, SyncLimits::default()).expect("sync");
+    sync.start(&start_bytes(&[])).expect("empty start ok");
+    let ack = sync
+        .complete(&completed_bytes())
+        .expect("empty complete ok");
+    assert_eq!(ack.epoch(), 1);
+    assert!(sync.host().is_published());
+
+    // Non-empty start must be refused against known-empty inventory.
+    let host2 = ContentTransactionHost::new(empty_inv, vec![]).expect("empty host 2");
+    let mut sync2 = RegistrySync::new(2, host2, SyncLimits::default()).expect("sync2");
+    assert!(matches!(
+        sync2.start(&start_bytes(&["minecraft:block"])),
+        Err(Error::UnsupportedTask(_))
+    ));
+}
+
+#[test]
+fn inbound_only_chunk_decoder_or_outbound_only_registry_is_refused() {
+    let lifetime = ContentLifetime::baseline(1, "one-way-check").expect("lifetime");
+
+    // "A decoded chunk is not this" — inbound block decode without outbound block path MUST fail.
+    let inbound_only_blocks = SupportedRegistrySpec::new(
+        ContentDomain::Block,
+        true,
+        [path(
+            ContentDomain::Block,
+            PacketDirection::Inbound,
+            "minecraft:level_chunk_with_light",
+        )],
+        [entry("minecraft:stone", 1, 0xA1, "block-stone")],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec struct");
+    assert_eq!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![inbound_only_blocks],
+        ),
+        Err(Error::Invalid(
+            "registry must declare both inbound and outbound packet paths"
+        ))
+    );
+
+    // Outbound-only must also fail.
+    let outbound_only_items = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        [path(
+            ContentDomain::Item,
+            PacketDirection::Outbound,
+            "minecraft:container_click",
+        )],
+        [entry("minecraft:stone", 1, 0xA2, "item-stone")],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec struct");
+    assert_eq!(
+        SupportedContentInventory::new(
+            lifetime,
+            ContentTransactionLimits::default(),
+            vec![outbound_only_items],
+        ),
+        Err(Error::Invalid(
+            "registry must declare both inbound and outbound packet paths"
+        ))
+    );
+}
+
+#[test]
+fn one_way_entry_zero_fingerprint_and_invalid_audit_tag_are_refused() {
+    let lifetime = ContentLifetime::baseline(1, "entry-checks").expect("lifetime");
+    let paths = [
+        path(
+            ContentDomain::Item,
+            PacketDirection::Inbound,
+            "minecraft:container_set_slot",
+        ),
+        path(
+            ContentDomain::Item,
+            PacketDirection::Outbound,
+            "minecraft:container_click",
+        ),
+    ];
+
+    let mut inbound_only_entry = entry("minecraft:stone", 1, 0x11, "tag");
+    inbound_only_entry.outbound_supported = false;
+    let spec = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        paths.clone(),
+        [inbound_only_entry],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+    assert_eq!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![spec],
+        ),
+        Err(Error::Invalid(
+            "content entry must support both inbound and outbound translation"
+        ))
+    );
+
+    assert_eq!(
+        ContentEntrySpec::both_ways("minecraft:stone", 1, 0, "tag"),
+        Err(Error::Invalid(
+            "content entry semantic_fingerprint must be non-zero"
+        ))
+    );
+    assert_eq!(
+        ContentEntrySpec::both_ways("minecraft:stone", 1, 1, ""),
+        Err(Error::Invalid("content audit tag"))
+    );
+    assert_eq!(
+        ContentEntrySpec::both_ways("minecraft:stone", 1, 1, "bad tag"),
+        Err(Error::Invalid("content audit tag"))
+    );
+}
+
+#[test]
+fn inventory_rejects_duplicate_local_ids_dangling_dependencies_and_limits() {
+    let lifetime = ContentLifetime::baseline(1, "inv-checks").expect("lifetime");
+    let paths = [
+        path(
+            ContentDomain::Item,
+            PacketDirection::Inbound,
+            "minecraft:container_set_slot",
+        ),
+        path(
+            ContentDomain::Item,
+            PacketDirection::Outbound,
+            "minecraft:container_click",
+        ),
+    ];
+
+    // Duplicate local_id
+    let dup_local = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        paths.clone(),
+        [
+            entry("minecraft:stone", 5, 0x1, "a"),
+            entry("minecraft:dirt", 5, 0x2, "b"),
+        ],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+    assert!(matches!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![dup_local],
+        ),
+        Err(Error::Duplicate(_))
+    ));
+
+    // Self-dependency
+    let self_dep = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        paths.clone(),
+        [entry("minecraft:stone", 5, 0x1, "a").with_dependency(
+            ContentDependency::parse("minecraft:item", "minecraft:stone").unwrap(),
+        )],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+    assert_eq!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![self_dep],
+        ),
+        Err(Error::Invalid("content entry cannot depend on itself"))
+    );
+
+    // Dangling cross-registry dependency
+    let dangling = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        paths.clone(),
+        [entry("minecraft:stone", 5, 0x1, "a").with_dependency(
+            ContentDependency::parse("minecraft:block", "minecraft:stone").unwrap(),
+        )],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+    assert!(matches!(
+        SupportedContentInventory::new(
+            lifetime.clone(),
+            ContentTransactionLimits::default(),
+            vec![dangling],
+        ),
+        Err(Error::Missing(_))
+    ));
+
+    // Tight entry budget
+    let over_budget = SupportedRegistrySpec::new(
+        ContentDomain::Item,
+        true,
+        paths,
+        [
+            entry("minecraft:stone", 1, 0x1, "a"),
+            entry("minecraft:dirt", 2, 0x2, "b"),
+        ],
+        AliasPolicy::RejectAll,
+    )
+    .expect("spec");
+    let tight = ContentTransactionLimits {
+        max_total_entries: 1,
+        ..ContentTransactionLimits::default()
+    };
+    assert_eq!(
+        SupportedContentInventory::new(lifetime, tight, vec![over_budget]),
+        Err(Error::Limit("content total entries"))
+    );
+}
+
+#[test]
+fn host_constructor_enforces_exact_consumer_coverage() {
+    let fixture = MultiRegistryFixture::build(1, false);
+
+    // Missing one outbound consumer fails closed.
+    let incomplete: Vec<Box<dyn ContentPacketPathConsumer>> = vec![
+        Box::new(fixture.block_in.clone()),
+        // fixture.block_out omitted!
+        Box::new(fixture.item_in.clone()),
+        Box::new(fixture.item_out.clone()),
+        Box::new(fixture.comp_in.clone()),
+        Box::new(fixture.comp_out.clone()),
+        Box::new(fixture.entity_in.clone()),
+        Box::new(fixture.entity_out.clone()),
+    ];
+    assert!(matches!(
+        ContentTransactionHost::new(fixture.inventory.clone(), incomplete),
+        Err(Error::Missing(_))
+    ));
+
+    // Orphan consumer not declared in inventory fails closed.
+    let orphan_path = path(
+        ContentDomain::MenuType,
+        PacketDirection::Inbound,
+        "minecraft:open_screen",
+    );
+    let with_orphan: Vec<Box<dyn ContentPacketPathConsumer>> = vec![
+        Box::new(fixture.block_in.clone()),
+        Box::new(fixture.block_out.clone()),
+        Box::new(fixture.item_in.clone()),
+        Box::new(fixture.item_out.clone()),
+        Box::new(fixture.comp_in.clone()),
+        Box::new(fixture.comp_out.clone()),
+        Box::new(fixture.entity_in.clone()),
+        Box::new(fixture.entity_out.clone()),
+        Box::new(PacketPathEndpoint::new(orphan_path)),
+    ];
+    assert_eq!(
+        ContentTransactionHost::new(fixture.inventory.clone(), with_orphan).err(),
+        Some(Error::Invalid(
+            "packet path consumer not declared in supported content inventory"
+        ))
+    );
+}
+
+#[test]
+fn happy_path_multi_registry_both_way_publication_and_round_trip_translation() {
+    let fixture = MultiRegistryFixture::build(1, true);
+    let host = fixture.make_host();
+    let mut sync = RegistrySync::new(7, host, SyncLimits::default()).expect("sync");
+
+    sync.start(&start_bytes(&[
+        "minecraft:data_component_type",
+        "minecraft:item",
+        "minecraft:block",
+        "minecraft:entity_type",
+    ]))
+    .expect("start");
+
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:data_component_type",
+        &[(50, "minecraft:custom_name")],
+        &[],
+    ))
+    .expect("comp snapshot");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:item",
+        &[(12, "minecraft:stone"), (99, "create:andesite_casing")],
+        &[],
+    ))
+    .expect("item snapshot");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:block",
+        &[(400, "minecraft:stone"), (401, "create:andesite_casing")],
+        &[("create:legacy_andesite", "create:andesite_casing")],
+    ))
+    .expect("block snapshot");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:entity_type",
+        &[(77, "minecraft:pig")],
+        &[],
+    ))
+    .expect("entity snapshot");
+
+    // Before complete(), ZERO consumers have been staged or activated.
+    for ep in fixture.all_endpoints() {
+        assert_eq!(ep.active_epoch(), None);
+        assert_eq!(ep.stage_calls(), 0);
+        assert_eq!(ep.activate_calls(), 0);
+    }
+
+    let ack = sync.complete(&completed_bytes()).expect("atomic commit");
+    assert_eq!(ack.epoch(), 7);
+    assert!(sync.host().is_published());
+    assert_eq!(sync.host().state(), ContentTransactionState::Published);
+
+    // Every inbound and outbound consumer is now active for epoch 7.
+    for ep in fixture.all_endpoints() {
+        assert_eq!(ep.active_epoch(), Some(7));
+        assert!(!ep.has_staged());
+        assert_eq!(ep.stage_calls(), 1);
+        assert_eq!(ep.activate_calls(), 1);
+    }
+
+    // Both-way round-trip translation on live endpoints.
+    assert_eq!(
+        fixture
+            .block_in
+            .translate_inbound(7, &fixture.lifetime, 401)
+            .expect("inbound block"),
+        (id("create:andesite_casing"), 201, 0x2002)
+    );
+    assert_eq!(
+        fixture
+            .block_out
+            .translate_outbound(7, &fixture.lifetime, 201)
+            .expect("outbound block"),
+        (id("create:andesite_casing"), 401, 0x2002)
+    );
+    assert_eq!(
+        fixture
+            .item_in
+            .translate_inbound(7, &fixture.lifetime, 99)
+            .expect("inbound item"),
+        (id("create:andesite_casing"), 101, 0x1002)
+    );
+    assert_eq!(
+        fixture
+            .item_out
+            .translate_outbound(7, &fixture.lifetime, 101)
+            .expect("outbound item"),
+        (id("create:andesite_casing"), 99, 0x1002)
+    );
+
+    // Verified alias is exposed explicitly, not via silent fallback.
+    let snap = sync.host().active_snapshot().expect("active snapshot");
+    let block_table = snap.table(&id("minecraft:block")).expect("block table");
+    assert_eq!(
+        block_table.resolve_alias(&id("create:legacy_andesite")),
+        Some(&id("create:andesite_casing"))
+    );
+
+    // Fail-closed: unknown server/local IDs, wrong direction, wrong epoch, wrong lifetime.
+    assert!(matches!(
+        fixture
+            .block_in
+            .translate_inbound(7, &fixture.lifetime, 999),
+        Err(Error::Missing(_))
+    ));
+    assert!(matches!(
+        fixture
+            .block_out
+            .translate_outbound(7, &fixture.lifetime, 999),
+        Err(Error::Missing(_))
+    ));
+    assert_eq!(
+        fixture
+            .block_in
+            .translate_outbound(7, &fixture.lifetime, 201),
+        Err(Error::State("outbound translation called on inbound path"))
+    );
+    assert_eq!(
+        fixture
+            .block_out
+            .translate_inbound(7, &fixture.lifetime, 401),
+        Err(Error::State("inbound translation called on outbound path"))
+    );
+    assert_eq!(
+        fixture
+            .block_in
+            .translate_inbound(8, &fixture.lifetime, 401),
+        Err(Error::State("packet path epoch or lifetime mismatch"))
+    );
+    let other_lifetime = ContentLifetime::baseline(2, "horizon-modpack-profile").unwrap();
+    assert_eq!(
+        fixture.block_in.translate_inbound(7, &other_lifetime, 401),
+        Err(Error::State("packet path epoch or lifetime mismatch"))
+    );
+}
+
+#[test]
+fn validation_refusals_never_touch_consumers() {
+    // 1. Missing required registry (minecraft:item omitted while minecraft:block & comp present).
+    {
+        let fixture = MultiRegistryFixture::build(1, false);
+        let mut sync =
+            RegistrySync::new(1, fixture.make_host(), SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&[
+            "minecraft:data_component_type",
+            "minecraft:block",
+        ]))
+        .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:data_component_type",
+            &[(1, "minecraft:custom_name")],
+            &[],
+        ))
+        .expect("comp");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:block",
+            &[(1, "minecraft:stone")],
+            &[],
+        ))
+        .expect("block");
+        assert!(matches!(
+            sync.complete(&completed_bytes()),
+            Err(Error::Missing(_))
+        ));
+        for ep in fixture.all_endpoints() {
+            assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.activate_calls(), 0);
+            assert_eq!(ep.active_epoch(), None);
+        }
+    }
+
+    // 2. Unapproved alias under AliasPolicy::RejectAll.
+    {
+        let fixture = MultiRegistryFixture::build(1, false);
+        let mut sync =
+            RegistrySync::new(2, fixture.make_host(), SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&[
+            "minecraft:data_component_type",
+            "minecraft:item",
+            "minecraft:block",
+        ]))
+        .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:data_component_type",
+            &[(1, "minecraft:custom_name")],
+            &[],
+        ))
+        .expect("comp");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:item",
+            &[(1, "minecraft:stone"), (2, "create:andesite_casing")],
+            &[],
+        ))
+        .expect("item");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:block",
+            &[(1, "create:andesite_casing")],
+            &[("create:legacy_andesite", "create:andesite_casing")],
+        ))
+        .expect("block");
+        assert!(matches!(
+            sync.complete(&completed_bytes()),
+            Err(Error::UnsupportedTask(_))
+        ));
+        for ep in fixture.all_endpoints() {
+            assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.active_epoch(), None);
+        }
+    }
+
+    // 3. Cross-registry dependency missing in server's synced snapshot:
+    //    server sends block `create:andesite_casing` without syncing item `create:andesite_casing`.
+    {
+        let fixture = MultiRegistryFixture::build(1, false);
+        let mut sync =
+            RegistrySync::new(3, fixture.make_host(), SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&[
+            "minecraft:data_component_type",
+            "minecraft:item",
+            "minecraft:block",
+        ]))
+        .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:data_component_type",
+            &[(1, "minecraft:custom_name")],
+            &[],
+        ))
+        .expect("comp");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:item",
+            &[(1, "minecraft:stone")],
+            &[],
+        ))
+        .expect("item");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:block",
+            &[(1, "create:andesite_casing")],
+            &[],
+        ))
+        .expect("block");
+        assert!(matches!(
+            sync.complete(&completed_bytes()),
+            Err(Error::Missing(_))
+        ));
+        for ep in fixture.all_endpoints() {
+            assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.active_epoch(), None);
+        }
+    }
+
+    // 4. Unknown server entry not in host inventory.
+    {
+        let fixture = MultiRegistryFixture::build(1, false);
+        let mut sync =
+            RegistrySync::new(4, fixture.make_host(), SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&[
+            "minecraft:data_component_type",
+            "minecraft:item",
+            "minecraft:block",
+        ]))
+        .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:data_component_type",
+            &[(1, "minecraft:custom_name")],
+            &[],
+        ))
+        .expect("comp");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:item",
+            &[(1, "minecraft:stone"), (2, "unknown:magic_sword")],
+            &[],
+        ))
+        .expect("item");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:block",
+            &[(1, "minecraft:stone")],
+            &[],
+        ))
+        .expect("block");
+        assert!(matches!(
+            sync.complete(&completed_bytes()),
+            Err(Error::UnsupportedTask(_))
+        ));
+        for ep in fixture.all_endpoints() {
+            assert_eq!(ep.stage_calls(), 0);
+            assert_eq!(ep.active_epoch(), None);
+        }
+    }
+}
+
+#[test]
+fn stage_failure_rolls_back_all_previously_staged_consumers_and_emits_no_ack() {
+    let fixture = MultiRegistryFixture::build(1, false);
+    // Outbound block consumer fails during stage (after earlier consumers already staged).
+    fixture.block_out.set_fail_stage();
+    let mut sync = RegistrySync::new(11, fixture.make_host(), SyncLimits::default()).expect("sync");
+
+    sync.start(&start_bytes(&[
+        "minecraft:data_component_type",
+        "minecraft:item",
+        "minecraft:block",
+    ]))
+    .expect("start");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:data_component_type",
+        &[(1, "minecraft:custom_name")],
+        &[],
+    ))
+    .expect("comp");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:item",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("item");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:block",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("block");
+
+    let err = sync
+        .complete(&completed_bytes())
+        .expect_err("stage failure must refuse commit");
+    assert!(matches!(err, Error::Handler(_)));
+    assert_eq!(sync.state(), SyncState::Poisoned);
+    assert_eq!(sync.host().state(), ContentTransactionState::Poisoned);
+    assert!(!sync.host().is_published());
+
+    for ep in fixture.all_endpoints() {
+        assert_eq!(ep.active_epoch(), None);
+        assert!(!ep.has_staged());
+        assert_eq!(ep.activate_calls(), 0);
+    }
+    assert_eq!(fixture.block_in.rollback_calls(), vec![11]);
+    assert_eq!(fixture.block_out.rollback_calls(), vec![11]);
+}
+
+#[test]
+fn activate_failure_rolls_back_already_activated_and_staged_consumers_in_reverse_order() {
+    let fixture = MultiRegistryFixture::build(1, false);
+    // Outbound block consumer fails during activate (after earlier consumers already activated!).
+    fixture.block_out.set_fail_activate();
+    let mut sync = RegistrySync::new(12, fixture.make_host(), SyncLimits::default()).expect("sync");
+
+    sync.start(&start_bytes(&[
+        "minecraft:data_component_type",
+        "minecraft:item",
+        "minecraft:block",
+    ]))
+    .expect("start");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:data_component_type",
+        &[(1, "minecraft:custom_name")],
+        &[],
+    ))
+    .expect("comp");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:item",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("item");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:block",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("block");
+
+    let err = sync
+        .complete(&completed_bytes())
+        .expect_err("activate failure must roll back all consumers");
+    assert!(matches!(err, Error::Handler(_)));
+    assert_eq!(sync.state(), SyncState::Poisoned);
+    assert_eq!(sync.host().state(), ContentTransactionState::Poisoned);
+    assert!(!sync.host().is_published());
+
+    // Every consumer across all 3 synced registries (6 paths) must be rolled back
+    // and have zero active or staged state.
+    for ep in [
+        &fixture.block_in,
+        &fixture.block_out,
+        &fixture.item_in,
+        &fixture.item_out,
+        &fixture.comp_in,
+        &fixture.comp_out,
+    ] {
+        assert_eq!(ep.active_epoch(), None);
+        assert!(!ep.has_staged());
+        assert_eq!(ep.rollback_calls(), vec![12]);
+    }
+    // Verify rollback ran in reverse order of staging.
+    let log = fixture.event_log.borrow();
+    let staged: Vec<&str> = log
+        .iter()
+        .filter_map(|e| e.strip_prefix("stage:"))
+        .collect();
+    let rolled_back: Vec<&str> = log
+        .iter()
+        .filter_map(|e| e.strip_prefix("rollback:"))
+        .collect();
+    let mut expected_rollback = staged;
+    expected_rollback.reverse();
+    assert_eq!(rolled_back, expected_rollback);
+}
+
+#[test]
+fn panic_during_stage_or_activate_rolls_back_all_touched_consumers() {
+    for panic_in_activate in [false, true] {
+        let fixture = MultiRegistryFixture::build(1, false);
+        if panic_in_activate {
+            fixture.item_out.set_panic_activate();
+        } else {
+            fixture.item_out.set_panic_stage();
+        }
+        let mut sync =
+            RegistrySync::new(20, fixture.make_host(), SyncLimits::default()).expect("sync");
+        sync.start(&start_bytes(&[
+            "minecraft:data_component_type",
+            "minecraft:item",
+            "minecraft:block",
+        ]))
+        .expect("start");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:data_component_type",
+            &[(1, "minecraft:custom_name")],
+            &[],
+        ))
+        .expect("comp");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:item",
+            &[(1, "minecraft:stone")],
+            &[],
+        ))
+        .expect("item");
+        sync.snapshot(&snapshot_bytes(
+            "minecraft:block",
+            &[(1, "minecraft:stone")],
+            &[],
+        ))
+        .expect("block");
+
+        let panic_res = catch_unwind(AssertUnwindSafe(|| {
+            let _ = sync.complete(&completed_bytes());
+        }));
+        assert!(panic_res.is_err(), "expected synthetic panic");
+        assert_eq!(sync.state(), SyncState::Poisoned);
+        assert_eq!(sync.failure(), None);
+        assert_eq!(sync.host().state(), ContentTransactionState::Poisoned);
+        assert!(!sync.host().is_published());
+
+        for ep in fixture.all_endpoints() {
+            assert_eq!(ep.active_epoch(), None);
+            assert!(!ep.has_staged());
+        }
+    }
+}
+
+#[test]
+fn lifetime_rotation_and_close_immediately_revoke_published_consumers() {
+    let fixture = MultiRegistryFixture::build(1, false);
+    let mut sync = RegistrySync::new(30, fixture.make_host(), SyncLimits::default()).expect("sync");
+    sync.start(&start_bytes(&[
+        "minecraft:data_component_type",
+        "minecraft:item",
+        "minecraft:block",
+    ]))
+    .expect("start");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:data_component_type",
+        &[(1, "minecraft:custom_name")],
+        &[],
+    ))
+    .expect("comp");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:item",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("item");
+    sync.snapshot(&snapshot_bytes(
+        "minecraft:block",
+        &[(1, "minecraft:stone")],
+        &[],
+    ))
+    .expect("block");
+    let _ack = sync.complete(&completed_bytes()).expect("commit");
+    assert_eq!(fixture.block_in.active_epoch(), Some(30));
+
+    let mut host = sync.into_host();
+    let rotated = ContentLifetime::baseline(2, "horizon-modpack-profile").unwrap();
+    host.rotate_lifetime(rotated);
+    assert!(!host.is_published());
+    assert_eq!(host.state(), ContentTransactionState::Poisoned);
+    assert!(host.active_snapshot().is_none());
+    for ep in fixture.all_endpoints() {
+        assert_eq!(ep.active_epoch(), None);
+    }
+
+    // Subsequent close/drop does not double-revoke or panic.
+    host.close();
+    drop(host);
+    assert_eq!(fixture.block_in.revoke_calls(), vec![30]);
+}
+
+#[test]
+fn task_order_runner_commits_content_and_revokes_on_later_stage_failure_and_reconnect() {
+    let fixture = MultiRegistryFixture::build(1, false);
+    let epoch = 1;
+
+    let sync = RegistrySync::new(epoch, fixture.make_host(), SyncLimits::default()).expect("sync");
+    let bundle = ConfigurationTaskBundle::new().with_registry_sync(sync);
+
+    let policy = TaskGraphPolicy {
+        required_tasks: BTreeSet::from([ConfigurationTaskId::SyncRegistries]),
+        deadlines: TaskOrderDeadlines::default(),
+    };
+    let mut runner =
+        ConfigurationTaskRunner::new(epoch, MINECRAFT, PROTOCOL, NEOFORGE, bundle, policy, 1_000)
+            .expect("runner");
+
+    // Complete modded query -> setup selecting all 3 frozen-registry channels.
+    let query = ModdedQuery {
+        phases: BTreeMap::new(),
+    }
+    .encode()
+    .expect("query encode");
+    let _query_reply = runner
+        .receive(QUERY_CHANNEL, &query, 1_010)
+        .expect("query reply");
+    let setup = ModdedSetup {
+        phases: BTreeMap::from([(
+            ConnectionProtocol::Configuration,
+            BTreeMap::from([
+                (
+                    id(registry_sync::START_CHANNEL),
+                    NetworkChannel {
+                        id: id(registry_sync::START_CHANNEL),
+                        chosen_version: registry_sync::VERSION.into(),
+                    },
+                ),
+                (
+                    id(registry_sync::SNAPSHOT_CHANNEL),
+                    NetworkChannel {
+                        id: id(registry_sync::SNAPSHOT_CHANNEL),
+                        chosen_version: registry_sync::VERSION.into(),
+                    },
+                ),
+                (
+                    id(registry_sync::COMPLETED_CHANNEL),
+                    NetworkChannel {
+                        id: id(registry_sync::COMPLETED_CHANNEL),
+                        chosen_version: registry_sync::VERSION.into(),
+                    },
+                ),
+            ]),
+        )]),
+    }
+    .encode()
+    .expect("setup encode");
+    runner
+        .receive(SETUP_CHANNEL, &setup, 1_020)
+        .expect("setup ok");
+
+    // Stage 1: SyncRegistries -> publishes across all bound inbound & outbound endpoints.
+    runner
+        .receive(
+            registry_sync::START_CHANNEL,
+            &start_bytes(&[
+                "minecraft:data_component_type",
+                "minecraft:item",
+                "minecraft:block",
+            ]),
+            1_030,
+        )
+        .expect("start ok");
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &snapshot_bytes(
+                "minecraft:data_component_type",
+                &[(5, "minecraft:custom_name")],
+                &[],
+            ),
+            1_040,
+        )
+        .expect("comp ok");
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &snapshot_bytes("minecraft:item", &[(6, "minecraft:stone")], &[]),
+            1_050,
+        )
+        .expect("item ok");
+    runner
+        .receive(
+            registry_sync::SNAPSHOT_CHANNEL,
+            &snapshot_bytes("minecraft:block", &[(7, "minecraft:stone")], &[]),
+            1_060,
+        )
+        .expect("block ok");
+    let acks = runner
+        .receive(registry_sync::COMPLETED_CHANNEL, &completed_bytes(), 1_070)
+        .expect("completed ok");
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0].channel, id(registry_sync::COMPLETED_CHANNEL));
+    assert!(acks[0].body.is_empty());
+
+    // Live inbound & outbound endpoints are published for epoch 1.
+    assert_eq!(fixture.block_in.active_epoch(), Some(1));
+    assert_eq!(fixture.block_out.active_epoch(), Some(1));
+    assert_eq!(
+        fixture
+            .block_in
+            .translate_inbound(1, &fixture.lifetime, 7)
+            .expect("in"),
+        (id("minecraft:stone"), 200, 0x2001)
+    );
+    assert_eq!(
+        fixture
+            .block_out
+            .translate_outbound(1, &fixture.lifetime, 200)
+            .expect("out"),
+        (id("minecraft:stone"), 7, 0x2001)
+    );
+
+    // Production finish refusal MUST remain intact even after content publication!
+    assert!(runner.finish_configuration(1_075).is_err());
+
+    // Trigger a later-stage failure (c:register without c:version) -> must
+    // poison the runner AND automatically revoke published content via clear_epoch!
+    let bad_common_register = CommonRegister {
+        version: 1,
+        phase: Phase::Play,
+        channels: BTreeSet::from([id("minecraft:brand")]),
+    }
+    .encode()
+    .expect("encode");
+    assert!(runner
+        .receive("c:register", &bad_common_register, 1_080)
+        .is_err());
+    assert_eq!(runner.state(), TaskRunnerState::Failed);
+
+    // Every previously published packet path MUST be revoked immediately.
+    for ep in fixture.all_endpoints() {
+        assert_eq!(ep.active_epoch(), None);
+    }
+    assert_eq!(fixture.block_in.revoke_calls(), vec![1]);
+    assert_eq!(fixture.block_out.revoke_calls(), vec![1]);
+
+    // Dropping the runner does not double-revoke epoch 1.
+    drop(runner);
+    assert_eq!(fixture.block_in.revoke_calls(), vec![1]);
+}
