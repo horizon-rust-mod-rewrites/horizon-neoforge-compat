@@ -6,7 +6,7 @@ use horizon_neoforge_compat::{
     config_files::{
         registration, validate_file_name, ConfigFileHost, ConfigFileLimits, ConfigFilePayload,
         ConfigFileState, ConfigFileTask, ConnectionLocality, NeoForgeServerConfig,
-        NeoForgeServerConfigCapabilities, CHANNEL, MAX_CONFIG_FILES, MAX_FILE_NAME,
+        NeoForgeServerConfigCapabilities, CHANNEL, MAX_CONFIG_FILES, MAX_FILE_NAME, MAX_TOML_KEY,
         NEOFORGE_SERVER_CONFIG, VERSION,
     },
     negotiation::Direction,
@@ -26,6 +26,7 @@ enum ParsedConfig {
 
 struct ModelConfigHost {
     known: BTreeSet<String>,
+    shrunk_known: BTreeSet<String>,
     capabilities: NeoForgeServerConfigCapabilities,
     allow_custom_flag_true: bool,
     visible: BTreeMap<String, ParsedConfig>,
@@ -33,7 +34,9 @@ struct ModelConfigHost {
     cleared_epochs: Vec<u64>,
     validations: Cell<usize>,
     commits: usize,
-    unavailable: bool,
+    unavailable: Cell<bool>,
+    become_unavailable_after_validation: bool,
+    shrink_known_after_validation: bool,
     fail_commit: bool,
     panic_validate: bool,
     panic_commit: bool,
@@ -43,6 +46,7 @@ impl ModelConfigHost {
     fn new(capabilities: NeoForgeServerConfigCapabilities) -> Self {
         Self {
             known: BTreeSet::from([NEOFORGE_SERVER_CONFIG.into(), "demo-server.toml".into()]),
+            shrunk_known: BTreeSet::from(["demo-server.toml".into()]),
             capabilities,
             allow_custom_flag_true: false,
             // Sentinel proves failure never clears or partially replaces prior visible state.
@@ -56,7 +60,9 @@ impl ModelConfigHost {
             cleared_epochs: Vec::new(),
             validations: Cell::new(0),
             commits: 0,
-            unavailable: false,
+            unavailable: Cell::new(false),
+            become_unavailable_after_validation: false,
+            shrink_known_after_validation: false,
             fail_commit: false,
             panic_validate: false,
             panic_commit: false,
@@ -68,8 +74,11 @@ impl ConfigFileHost for ModelConfigHost {
     type Prepared = ParsedConfig;
 
     fn known_files(&self) -> Result<&BTreeSet<String>> {
-        if self.unavailable {
+        if self.unavailable.get() {
             return Err(Error::Handler("config host unavailable".into()));
+        }
+        if self.shrink_known_after_validation && self.validations.get() > 0 {
+            return Ok(&self.shrunk_known);
         }
         Ok(&self.known)
     }
@@ -82,7 +91,7 @@ impl ConfigFileHost for ModelConfigHost {
     ) -> Result<Self::Prepared> {
         self.validations.set(self.validations.get() + 1);
         assert!(!self.panic_validate, "validation panic before publication");
-        match file_name {
+        let parsed = match file_name {
             NEOFORGE_SERVER_CONFIG => {
                 let parsed = NeoForgeServerConfig::parse_toml(contents)?;
                 parsed.enforce(self.capabilities)?;
@@ -106,7 +115,11 @@ impl ConfigFileHost for ModelConfigHost {
                 }
             }
             other => Err(Error::UnsupportedTask(format!("unknown config {other}"))),
+        };
+        if self.become_unavailable_after_validation {
+            self.unavailable.set(true);
         }
+        parsed
     }
 
     fn commit_atomically(
@@ -330,12 +343,32 @@ fn remote_sync_enforces_known_files_commits_atomically_and_emits_no_ack() {
     assert_eq!(err, Error::State("config sync task ordering"));
     assert_poisoned(&mut task, err);
 
-    // Teardown revokes epoch-local host config state.
+    // Teardown revokes epoch-local host config state once and stays Closed.
     task.close();
     assert_eq!(task.state(), ConfigFileState::Closed);
     assert_eq!(task.host().visible_epoch, None);
     assert!(task.host().visible.is_empty());
     assert_eq!(task.host().cleared_epochs, vec![42]);
+
+    // Double close is idempotent and does not call clear_epoch again.
+    task.close();
+    assert_eq!(task.host().cleared_epochs, vec![42]);
+    assert_eq!(task.state(), ConfigFileState::Closed);
+
+    // Post-close receive and commit return closed error without flipping state to Poisoned.
+    assert_eq!(
+        task.receive(&encode_payload(
+            NEOFORGE_SERVER_CONFIG,
+            stock_toml_default(),
+        )),
+        Err(Error::State("config sync task closed"))
+    );
+    assert_eq!(task.state(), ConfigFileState::Closed);
+    assert_eq!(
+        task.commit_for_epoch(),
+        Err(Error::State("config sync task closed"))
+    );
+    assert_eq!(task.state(), ConfigFileState::Closed);
 }
 
 #[test]
@@ -429,7 +462,7 @@ fn duplicate_file_in_same_epoch_is_terminal() {
 }
 
 #[test]
-fn local_integrated_server_refuses_synced_config_payloads() {
+fn local_integrated_server_refuses_both_receive_and_commit() {
     let host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
     let mut task = ConfigFileTask::new(
         14,
@@ -451,6 +484,70 @@ fn local_integrated_server_refuses_synced_config_payloads() {
     );
     assert_eq!(task.host().validations.get(), 0);
     assert_poisoned(&mut task, err);
+
+    // Zero-file commit on LocalIntegrated must also fail closed without wiping host visible state.
+    let host2 = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    let mut task2 = ConfigFileTask::new(
+        15,
+        ConnectionLocality::LocalIntegrated,
+        host2,
+        ConfigFileLimits::default(),
+    )
+    .unwrap();
+    let err2 = task2.commit_for_epoch().unwrap_err();
+    assert_eq!(
+        err2,
+        Error::State("config sync refused on local integrated server")
+    );
+    assert_eq!(task2.host().commits, 0);
+    assert_eq!(task2.host().visible_epoch, Some(7));
+    assert_poisoned(&mut task2, err2);
+}
+
+#[test]
+fn commit_rechecks_host_availability_and_shrunk_known_files() {
+    // Host becomes unavailable between receive() and commit_for_epoch().
+    let mut host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    host.become_unavailable_after_validation = true;
+    let mut task = ConfigFileTask::new(
+        30,
+        ConnectionLocality::Remote,
+        host,
+        ConfigFileLimits::default(),
+    )
+    .unwrap();
+    task.receive(&encode_payload(
+        NEOFORGE_SERVER_CONFIG,
+        stock_toml_default(),
+    ))
+    .unwrap();
+    let err = task.commit_for_epoch().unwrap_err();
+    assert_eq!(err, Error::Handler("config host unavailable".into()));
+    assert_eq!(task.host().commits, 0);
+    assert_eq!(task.host().visible_epoch, Some(7));
+    assert_poisoned(&mut task, err);
+
+    // Host known_files() shrinks to drop neoforge-server.toml before commit_for_epoch().
+    let mut host2 = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    host2.shrink_known_after_validation = true;
+    let mut task2 = ConfigFileTask::new(
+        31,
+        ConnectionLocality::Remote,
+        host2,
+        ConfigFileLimits::default(),
+    )
+    .unwrap();
+    task2
+        .receive(&encode_payload(
+            NEOFORGE_SERVER_CONFIG,
+            stock_toml_default(),
+        ))
+        .unwrap();
+    let err2 = task2.commit_for_epoch().unwrap_err();
+    assert!(matches!(err2, Error::UnsupportedTask(_)));
+    assert_eq!(task2.host().commits, 0);
+    assert_eq!(task2.host().visible_epoch, Some(7));
+    assert_poisoned(&mut task2, err2);
 }
 
 #[test]
@@ -481,8 +578,8 @@ fn budgets_and_constructor_validation_are_enforced() {
     .is_err());
 
     // Constructor rejects unavailable host and invalid known file names.
-    let mut unavail = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
-    unavail.unavailable = true;
+    let unavail = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    unavail.unavailable.set(true);
     assert!(ConfigFileTask::new(
         1,
         ConnectionLocality::Remote,
@@ -511,6 +608,7 @@ fn budgets_and_constructor_validation_are_enforced() {
             max_files: 1,
             max_file_bytes: MAX_BODY,
             max_total_wire_bytes: 1024,
+            max_total_content_bytes: 1024,
         },
     )
     .unwrap();
@@ -522,7 +620,7 @@ fn budgets_and_constructor_validation_are_enforced() {
     assert_eq!(err, Error::Limit("config sync file count"));
     assert_poisoned(&mut task, err);
 
-    // Wire-byte budget.
+    // Per-file content byte budget (max_file_bytes) in receive().
     let host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
     let mut task = ConfigFileTask::new(
         16,
@@ -530,8 +628,54 @@ fn budgets_and_constructor_validation_are_enforced() {
         host,
         ConfigFileLimits {
             max_files: 4,
+            max_file_bytes: 8,
+            max_total_wire_bytes: 1024,
+            max_total_content_bytes: 1024,
+        },
+    )
+    .unwrap();
+    let err = task
+        .receive(&encode_payload("demo-server.toml", b"enforced = false\n"))
+        .unwrap_err();
+    assert_eq!(err, Error::Limit("config file contents"));
+    assert_poisoned(&mut task, err);
+
+    // Aggregate content byte budget (max_total_content_bytes < max_total_wire_bytes).
+    let host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    let mut task = ConfigFileTask::new(
+        17,
+        ConnectionLocality::Remote,
+        host,
+        ConfigFileLimits {
+            max_files: 4,
+            max_file_bytes: MAX_BODY,
+            max_total_wire_bytes: 1024,
+            max_total_content_bytes: 20,
+        },
+    )
+    .unwrap();
+    task.receive(&encode_payload("demo-server.toml", b"enforced = false\n"))
+        .unwrap();
+    let err = task
+        .receive(&encode_payload(
+            NEOFORGE_SERVER_CONFIG,
+            b"fullBoundingBoxLadders = false\n",
+        ))
+        .unwrap_err();
+    assert_eq!(err, Error::Limit("config sync total content bytes"));
+    assert_poisoned(&mut task, err);
+
+    // Wire-byte budget.
+    let host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
+    let mut task = ConfigFileTask::new(
+        18,
+        ConnectionLocality::Remote,
+        host,
+        ConfigFileLimits {
+            max_files: 4,
             max_file_bytes: MAX_BODY,
             max_total_wire_bytes: 10,
+            max_total_content_bytes: 1024,
         },
     )
     .unwrap();
@@ -566,6 +710,16 @@ fn host_commit_failure_and_panics_poison_without_publishing() {
     assert_eq!(err, Error::Handler("atomic config commit refused".into()));
     assert_eq!(task.host().visible_epoch, Some(7));
     assert_poisoned(&mut task, err);
+
+    // Closing a poisoned task clears epoch once and transitions to terminal Closed.
+    task.close();
+    assert_eq!(task.state(), ConfigFileState::Closed);
+    assert_eq!(task.host().cleared_epochs, vec![20]);
+    assert_eq!(
+        task.commit_for_epoch(),
+        Err(Error::State("config sync task closed"))
+    );
+    assert_eq!(task.state(), ConfigFileState::Closed);
 
     // Panic in validate_config poisons task so retries are refused.
     let mut host = ModelConfigHost::new(NeoForgeServerConfigCapabilities::default());
@@ -624,26 +778,49 @@ fn neoforge_server_toml_parser_and_enforcement_rules() {
         .enforce(NeoForgeServerConfigCapabilities::default())
         .is_ok());
 
-    // Comments (including '#' inside quotes), whitespace, escapes, and CRLF.
-    let raw = b"# header comment\r\n\
+    // UTF-8 BOM, comments (including '#' inside double and single quotes), escapes, and CRLF.
+    let raw = "\u{FEFF}# header comment\r\n\
         removeErroringBlockEntities = true # inline comment\r\n\
         permissionHandler = \"ns:handler#1\\\"ok\\\\\" # trailing\r\n\
         advertiseDedicatedServerToLan = false\r\n";
-    let parsed = NeoForgeServerConfig::parse_toml(raw).unwrap();
+    let parsed = NeoForgeServerConfig::parse_toml(raw.as_bytes()).unwrap();
     assert!(parsed.remove_erroring_block_entities);
     assert!(!parsed.remove_erroring_entities);
     assert!(!parsed.full_bounding_box_ladders);
     assert_eq!(parsed.permission_handler, "ns:handler#1\"ok\\");
     assert!(!parsed.advertise_dedicated_server_to_lan);
 
-    // Reject unknown keys, duplicate keys, TOML tables, bad booleans/strings, control chars, non-UTF8.
+    // Single-quoted TOML literal string preserves backslashes and '#' literally.
+    let literal = b"permissionHandler = 'ns:literal#1\\raw' # comment\n";
+    let parsed_literal = NeoForgeServerConfig::parse_toml(literal).unwrap();
+    assert_eq!(parsed_literal.permission_handler, "ns:literal#1\\raw");
+
+    // Untrusted unknown keys must not be reflected in the returned error string.
+    let err = NeoForgeServerConfig::parse_toml(b"secretUnknownKey = true\n").unwrap_err();
+    assert_eq!(
+        err,
+        Error::UnsupportedTask(format!("{NEOFORGE_SERVER_CONFIG}: unsupported key"))
+    );
+
+    // Overlong keys and non-identifier keys are rejected before matching.
+    let overlong_key = format!("{} = true\n", "k".repeat(MAX_TOML_KEY + 1));
+    assert_eq!(
+        NeoForgeServerConfig::parse_toml(overlong_key.as_bytes()),
+        Err(Error::Limit("neoforge-server.toml key"))
+    );
+    assert_eq!(
+        NeoForgeServerConfig::parse_toml(b"bad key with spaces = true\n"),
+        Err(Error::Invalid("neoforge-server.toml key"))
+    );
+
+    // Reject duplicate keys, TOML tables, bad booleans/strings, control chars, non-UTF8.
     for bad in [
-        b"unknownSetting = true\n".as_slice(),
         b"fullBoundingBoxLadders = false\nfullBoundingBoxLadders = false\n".as_slice(),
         b"[section]\nfullBoundingBoxLadders = false\n".as_slice(),
         b"fullBoundingBoxLadders = 1\n".as_slice(),
         b"permissionHandler = unquoted\n".as_slice(),
         b"permissionHandler = \"bad\\n\"\n".as_slice(),
+        b"permissionHandler = 'inner'quote'\n".as_slice(),
         b"no_equals_sign\n".as_slice(),
         b"fullBoundingBoxLadders = false\x00\n".as_slice(),
         &[0xff, 0xfe],

@@ -25,8 +25,10 @@
 //!
 //! Local stricter safety policy:
 //! * Per-payload wire body is bounded by `MAX_BODY` (32,767 bytes) and file names
-//!   by `MAX_FILE_NAME` (256 bytes); aggregate file count and wire/content bytes
-//!   are bounded per epoch by [`ConfigFileLimits`].
+//!   by `MAX_FILE_NAME` (256 bytes); aggregate file count, wire bytes, and content
+//!   bytes are bounded per epoch by [`ConfigFileLimits`]. `max_total_wire_bytes`
+//!   and `max_total_content_bytes` are trusted host policy (matching `SyncLimits`);
+//!   all accounting uses checked arithmetic.
 //! * File names must be non-empty, normalized relative names without control
 //!   characters, backslashes, drive colons, empty segments, or `.` / `..` segments.
 //! * **Known names only:** unlike upstream's `Optional.ofNullable(...).ifPresent(...)`
@@ -35,10 +37,11 @@
 //! * **Refuse unenforceable semantics:** the host must semantically validate every
 //!   received config file and refuse any option, value, or syntax it cannot enforce.
 //! * Duplicate file names within the same epoch, trailing bytes, negative/overflow
-//!   VarInts, and local-integrated connections fail CLOSED and poison the epoch.
+//!   VarInts, and local-integrated connections (both `receive` and `commit_for_epoch`)
+//!   fail CLOSED and poison the epoch.
 //! * Staged configs are committed atomically via [`ConfigFileHost::commit_atomically`]
 //!   before entering play; no partial batch is published on failure, and teardown
-//!   revokes epoch-local state via [`ConfigFileHost::clear_epoch`].
+//!   revokes epoch-local state via [`ConfigFileHost::clear_epoch`] (at most once).
 //! * There is deliberately no default host and no automatic Loader/owner/patch wiring.
 //!   Completing this task never grants permission to finish configuration or join.
 
@@ -57,14 +60,17 @@ pub const NEOFORGE_SERVER_CONFIG: &str = "neoforge-server.toml";
 pub const MAX_FILE_NAME: usize = 256;
 /// Hard local ceiling on config files accepted in one configuration epoch.
 pub const MAX_CONFIG_FILES: usize = 64;
-/// Default aggregate wire-byte ceiling across all config payloads in one epoch.
+/// Default aggregate wire/content byte ceiling across all config payloads in one epoch.
 pub const DEFAULT_MAX_TOTAL_WIRE_BYTES: usize = 262_144;
+/// Local cap on a single TOML key length in `neoforge-server.toml`.
+pub const MAX_TOML_KEY: usize = 64;
 /// Local cap on a single string value inside `neoforge-server.toml`.
 pub const MAX_TOML_STRING: usize = 256;
 
 /// Validates a normalized relative config file name.
-/// Rejects empty names, overlong names, control characters, backslashes, drive
-/// colons, leading/trailing slashes, empty path segments, and `.` / `..` segments.
+/// Rejects empty names, overlong names, ASCII control characters (including NUL),
+/// backslashes, drive colons, leading/trailing slashes, empty path segments, and
+/// `.` / `..` segments.
 pub fn validate_file_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(Error::Invalid("empty config file name"));
@@ -74,7 +80,7 @@ pub fn validate_file_name(name: &str) -> Result<()> {
     }
     if name
         .bytes()
-        .any(|b| b == 0 || b.is_ascii_control() || b == b'\\' || b == b':')
+        .any(|b| b.is_ascii_control() || b == b'\\' || b == b':')
     {
         return Err(Error::Invalid("config file name"));
     }
@@ -144,7 +150,7 @@ pub fn registration() -> Result<Registration> {
 /// Whether the connection targets a remote server or a local integrated server.
 /// Upstream `ConfigSync.receiveSyncedConfig` refuses to apply synced configs when
 /// `Minecraft.getInstance().isLocalServer()` is true; this task fails closed on
-/// `LocalIntegrated` rather than silently ignoring payloads.
+/// `LocalIntegrated` in both `receive` and `commit_for_epoch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionLocality {
     Remote,
@@ -152,12 +158,15 @@ pub enum ConnectionLocality {
 }
 
 /// Aggregate budgets across one configuration epoch, in addition to `MAX_BODY`
-/// per payload and `MAX_FILE_NAME` per file name.
+/// per payload and `MAX_FILE_NAME` per file name. `max_total_wire_bytes` and
+/// `max_total_content_bytes` are trusted host policy (uncapped, matching
+/// `SyncLimits`); arithmetic is checked everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigFileLimits {
     pub max_files: usize,
     pub max_file_bytes: usize,
     pub max_total_wire_bytes: usize,
+    pub max_total_content_bytes: usize,
 }
 impl Default for ConfigFileLimits {
     fn default() -> Self {
@@ -165,6 +174,7 @@ impl Default for ConfigFileLimits {
             max_files: MAX_CONFIG_FILES,
             max_file_bytes: MAX_BODY,
             max_total_wire_bytes: DEFAULT_MAX_TOTAL_WIRE_BYTES,
+            max_total_content_bytes: DEFAULT_MAX_TOTAL_WIRE_BYTES,
         }
     }
 }
@@ -198,7 +208,8 @@ pub enum ConfigFileState {
 /// * `commit_atomically` publishes the entire validated epoch batch atomically.
 ///   `Err` must leave all visible host state unchanged.
 /// * `clear_epoch` revokes any connection-local synced config state applied for
-///   `epoch` on disconnect or reconfiguration.
+///   `epoch` on disconnect or reconfiguration. `ConfigFileTask::close` invokes
+///   `clear_epoch` at most once per task instance.
 pub trait ConfigFileHost {
     type Prepared;
     fn known_files(&self) -> Result<&BTreeSet<String>>;
@@ -244,6 +255,8 @@ impl ConfigSyncOutcome {
 ///
 /// Every error or unwinding panic transitions the task to `Poisoned`, discards
 /// all staged configs, and refuses further deliveries or commits in this epoch.
+/// Calling `close` transitions any state (including `Poisoned`) to `Closed` and
+/// revokes epoch-local host state at most once; `Closed` remains terminal.
 pub struct ConfigFileTask<H: ConfigFileHost> {
     epoch: u64,
     locality: ConnectionLocality,
@@ -349,7 +362,7 @@ impl<H: ConfigFileHost> ConfigFileTask<H> {
             let next_content = bounded_add(
                 this.usage.content_bytes,
                 payload.contents.len(),
-                this.limits.max_total_wire_bytes,
+                this.limits.max_total_content_bytes,
                 "config sync total content bytes",
             )?;
             let prepared =
@@ -363,13 +376,19 @@ impl<H: ConfigFileHost> ConfigFileTask<H> {
     }
 
     /// Atomically commit all validated config files staged during this epoch.
-    /// Even when zero files were sent, re-checks host availability and invokes
-    /// `commit_atomically` so the host explicitly records the epoch boundary.
+    /// Even when zero files were sent, re-checks locality and host availability
+    /// and invokes `commit_atomically` so the host explicitly records the epoch
+    /// boundary. Refuses `ConnectionLocality::LocalIntegrated`.
     pub fn commit_for_epoch(&mut self) -> Result<ConfigSyncOutcome> {
         self.step(
             ConfigFileState::Active,
             ConfigFileState::Committed,
             |this| {
+                if this.locality != ConnectionLocality::Remote {
+                    return Err(Error::State(
+                        "config sync refused on local integrated server",
+                    ));
+                }
                 let known = this.host.known_files()?;
                 for name in this.staged.keys() {
                     if !known.contains(name) {
@@ -390,8 +409,11 @@ impl<H: ConfigFileHost> ConfigFileTask<H> {
     }
 
     /// Close this epoch on disconnect or reconfiguration, discarding any staged
-    /// payloads and revoking epoch-local host config state.
+    /// payloads and revoking epoch-local host config state at most once.
     pub fn close(&mut self) {
+        if self.state == ConfigFileState::Closed {
+            return;
+        }
         self.staged.clear();
         self.host.clear_epoch(self.epoch);
         self.state = ConfigFileState::Closed;
@@ -403,6 +425,9 @@ impl<H: ConfigFileHost> ConfigFileTask<H> {
         next: ConfigFileState,
         f: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
+        if self.state == ConfigFileState::Closed {
+            return Err(Error::State("config sync task closed"));
+        }
         if self.state == ConfigFileState::Poisoned {
             self.staged.clear();
             return Err(self
@@ -466,21 +491,25 @@ pub struct NeoForgeServerConfigCapabilities {
 
 impl NeoForgeServerConfig {
     /// Parses a strictly bounded flat TOML subset matching `NeoForgeConfig.Server`.
-    /// Rejects non-UTF-8 bytes, control characters, tables/sections, duplicate keys,
-    /// unknown keys, malformed values, and overlong strings.
+    /// Strips an optional leading UTF-8 BOM and supports both basic (`"..."`) and
+    /// literal (`'...'`) TOML strings. Rejects non-UTF-8 bytes, control characters,
+    /// tables/sections, invalid/overlong keys, duplicate keys, unknown keys,
+    /// malformed values, and overlong strings without reflecting untrusted keys in
+    /// error diagnostics.
     pub fn parse_toml(contents: &[u8]) -> Result<Self> {
         if contents.len() > MAX_BODY {
             return Err(Error::Limit("neoforge-server.toml size"));
         }
         let text = std::str::from_utf8(contents).map_err(|_| Error::Utf8)?;
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         if text
             .bytes()
-            .any(|b| b == 0 || (b.is_ascii_control() && !matches!(b, b'\t' | b'\r' | b'\n')))
+            .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\r' | b'\n'))
         {
             return Err(Error::Invalid("neoforge-server.toml control character"));
         }
         let mut config = Self::default();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeSet<&'static str> = BTreeSet::new();
         for raw_line in text.lines() {
             let line = strip_toml_comment(raw_line).trim();
             if line.is_empty() {
@@ -499,10 +528,31 @@ impl NeoForgeServerConfig {
             if key.is_empty() || val.is_empty() {
                 return Err(Error::Invalid("neoforge-server.toml empty key or value"));
             }
-            if !seen.insert(key.to_owned()) {
-                return Err(Error::Duplicate(key.to_owned()));
+            if key.len() > MAX_TOML_KEY {
+                return Err(Error::Limit("neoforge-server.toml key"));
             }
-            match key {
+            if !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err(Error::Invalid("neoforge-server.toml key"));
+            }
+            let canonical_key: &'static str = match key {
+                "removeErroringBlockEntities" => "removeErroringBlockEntities",
+                "removeErroringEntities" => "removeErroringEntities",
+                "fullBoundingBoxLadders" => "fullBoundingBoxLadders",
+                "permissionHandler" => "permissionHandler",
+                "advertiseDedicatedServerToLan" => "advertiseDedicatedServerToLan",
+                _ => {
+                    return Err(Error::UnsupportedTask(format!(
+                        "{NEOFORGE_SERVER_CONFIG}: unsupported key"
+                    )));
+                }
+            };
+            if !seen.insert(canonical_key) {
+                return Err(Error::Duplicate(canonical_key.to_owned()));
+            }
+            match canonical_key {
                 "removeErroringBlockEntities" => {
                     config.remove_erroring_block_entities = parse_toml_bool(val)?;
                 }
@@ -518,11 +568,7 @@ impl NeoForgeServerConfig {
                 "advertiseDedicatedServerToLan" => {
                     config.advertise_dedicated_server_to_lan = parse_toml_bool(val)?;
                 }
-                _ => {
-                    return Err(Error::UnsupportedTask(format!(
-                        "{NEOFORGE_SERVER_CONFIG}: unsupported key {key}"
-                    )));
-                }
+                _ => unreachable!("canonical_key matched above"),
             }
         }
         Ok(config)
@@ -542,19 +588,26 @@ impl NeoForgeServerConfig {
 }
 
 fn strip_toml_comment(line: &str) -> &str {
-    let mut in_quotes = false;
+    let mut in_double = false;
+    let mut in_single = false;
     let mut escaped = false;
     for (idx, ch) in line.char_indices() {
-        if in_quotes {
+        if in_double {
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
             } else if ch == '"' {
-                in_quotes = false;
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
             }
         } else if ch == '"' {
-            in_quotes = true;
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
         } else if ch == '#' {
             return &line[..idx];
         }
@@ -571,6 +624,15 @@ fn parse_toml_bool(val: &str) -> Result<bool> {
 }
 
 fn parse_toml_string(val: &str) -> Result<String> {
+    if let Some(inner) = val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if inner.contains('\'') {
+            return Err(Error::Invalid("neoforge-server.toml literal string"));
+        }
+        if inner.len() > MAX_TOML_STRING {
+            return Err(Error::Limit("neoforge-server.toml string"));
+        }
+        return Ok(inner.to_owned());
+    }
     let inner = val
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))

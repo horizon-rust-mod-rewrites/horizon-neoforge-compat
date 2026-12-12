@@ -23,29 +23,48 @@ No upstream implementation is redistributed.
 - **Stock server config (`NeoForgeConfig.Server`, `neoforge-server.toml`)**:
   five top-level keys (`removeErroringBlockEntities`, `removeErroringEntities`,
   `fullBoundingBoxLadders`, `permissionHandler`, `advertiseDedicatedServerToLan`).
-  `fullBoundingBoxLadders` changes client ladder collision behavior when `true`.
+  - `fullBoundingBoxLadders` changes client ladder collision behavior when `true`
+    and is gated by `NeoForgeServerConfigCapabilities::supports_full_bounding_box_ladders`.
+  - Upstream NeoForge's `Level.java.patch` (`guardEntityTick`) and
+    `LevelChunk.java.patch` (`BoundTickingBlockEntity.tick`) also read
+    `removeErroringEntities` and `removeErroringBlockEntities` in shared
+    client/server tick code; Horizon intentionally treats those Java
+    crash-recovery flags as non-blocking rather than gating connection on them.
 
 ## Local stricter safety policy (`src/config_files.rs`)
 
 - **Bounded wire & epoch budgets**: single payload capped at `MAX_BODY` (32,767
-  bytes), `file_name` capped at `MAX_FILE_NAME` (256 bytes), epoch file count
-  capped at `MAX_CONFIG_FILES` (64), aggregate wire/content bytes bounded by
-  `ConfigFileLimits`. Truncation, trailing bytes, negative/overflow VarInts, and
-  path traversal/control characters fail closed.
+  bytes, matching `src/codec.rs`), `file_name` capped at `MAX_FILE_NAME` (256
+  bytes), epoch file count capped at `MAX_CONFIG_FILES` (64), and per-file,
+  total wire, and total content bytes independently bounded by `ConfigFileLimits`
+  (`max_total_wire_bytes` and `max_total_content_bytes` are trusted host policy,
+  matching `SyncLimits`, with checked arithmetic everywhere). Truncation,
+  trailing bytes, negative/overflow VarInts, and path traversal/control
+  characters fail closed.
+  - **Known limit for Step 18+ / modpacks**: `MAX_BODY` (32,767 bytes) is ample
+    for stock `neoforge-server.toml` (~1.2 KB), but `neoforge:config_file` is
+    clientbound (`ClientboundCustomPayloadPacket` allows 1 MiB, or up to 8 MiB
+    via `neoforge:split`), and large modpack server configs (e.g., Create's
+    `*-server.toml`) may exceed 32 KB. Raising this cap belongs with split-aware
+    wiring in Step 18+.
 - **Known names only**: unlike upstream's silent ignore of unknown filenames,
   any config file not explicitly declared in `ConfigFileHost::known_files`
   terminates and poisons the epoch.
 - **Refuse unenforceable semantics**: `ConfigFileHost::validate_config` must
   parse and verify every setting before staging. `NeoForgeServerConfig::parse_toml`
-  and `NeoForgeServerConfig::enforce` reject unknown keys, duplicate keys, TOML
-  sections, malformed values, and `fullBoundingBoxLadders = true` unless the
-  host explicitly attests `supports_full_bounding_box_ladders = true`.
+  and `NeoForgeServerConfig::enforce` strip an optional leading UTF-8 BOM,
+  accept both basic (`"..."`) and literal (`'...'`) TOML strings, bound/validate
+  keys without reflecting untrusted keys in error messages, and reject unknown
+  keys, duplicate keys, TOML sections, malformed values, and
+  `fullBoundingBoxLadders = true` unless the host explicitly attests
+  `supports_full_bounding_box_ladders = true`.
 - **No client ack, atomic commit, and epoch cleanup**: `ConfigSyncOutcome::ack_channel()`
   is always `None`. Validated configs are staged and published atomically via
   `ConfigFileHost::commit_atomically`; any validation/commit error or unwinding
   panic poisons the task and discards staged configs without partial publication.
-  `ConfigFileTask::close` revokes epoch-local state via `ConfigFileHost::clear_epoch`.
-  `ConnectionLocality::LocalIntegrated` fails closed on receipt.
+  `ConfigFileTask::close` is idempotent (calling `ConfigFileHost::clear_epoch`
+  at most once) and leaves `Closed` terminal. `ConnectionLocality::LocalIntegrated`
+  fails closed in both `receive` and `commit_for_epoch`.
 
 ## Scope and limits
 
