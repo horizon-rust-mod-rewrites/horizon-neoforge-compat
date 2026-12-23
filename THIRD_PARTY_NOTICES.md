@@ -8,7 +8,10 @@ Refer to the exact source artifact and per-file hashes in provenance/. This
 notice is not a claim that unrelated upstream implementation code is MIT.
 
 A Horizon-derived source patch is now included under integration/ with separate
-LGPL-3.0-or-later licensing, notices and license texts; it is NOT relicensed MIT.
+LGPL-3.0-or-later licensing, notices and license texts; upstream Horizon context
+and Horizon-derived code are NOT relicensed MIT. Repository-authored NeoForge
+integration additions in that patch are dual-licensed MIT OR LGPL-3.0-or-later
+(see integration/NOTICE.md).
 The original audit checkout remains unmodified. No Minecraft proprietary source,
 game jars/assets, Create, Ponder or Sable implementation is redistributed.
 Official MC classfiles were inspected and executed locally for bounded codec
@@ -18,9 +21,12 @@ Java source and proprietary game binaries are not redistributed. See
 `docs/java-reference.md` and `provenance/setup-failure.md`.
 
 A port of the Horizon patch to Sunrise is under integration/sunrise/. Sunrise
-is under PolyForm Shield 1.0.0 with the Sunrise Additional Terms, except code up to
-commit de8b4e2526, which is MIT. The patch contains context and changed lines of Sunrise files. See
-integration/sunrise/NOTICE.md for the facts and for the open licensing question.
+is under PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0, except code up to
+commit de8b4e2526, which is MIT. The patch contains context and changed lines of Sunrise
+files (offered under PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0) and
+repository-authored NeoForge additions dual-licensed MIT OR LGPL-3.0-or-later. See
+integration/sunrise/NOTICE.md and integration/sunrise/PROVENANCE.md for full details,
+including the remaining post-de8b4e2526 upstream Horizon adapter hunks.
 
 Repository names identify interoperability targets, not endorsement.
 

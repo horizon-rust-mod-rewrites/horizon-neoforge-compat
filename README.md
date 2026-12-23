@@ -64,7 +64,7 @@ sha256sum --check SHA256SUMS
 
 ### 3. Sunrise port
 
-The same patch is ported to [Sunrise](https://github.com/sunrise-org/sunrise) beside the Horizon one. Its engine tests join an isolated NeoForge 21.1.248 server; the game window has not. Its licence question is open. See [docs/SUNRISE_INTEGRATION.md](docs/SUNRISE_INTEGRATION.md).
+The same patch is ported to [Sunrise](https://github.com/sunrise-org/sunrise) beside the Horizon one. Its engine tests join an isolated NeoForge 21.1.248 server; the game window has not. Repository-authored NeoForge additions are dual-licensed MIT OR LGPL-3.0-or-later and Sunrise modifications are offered under PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0; see [docs/SUNRISE_INTEGRATION.md](docs/SUNRISE_INTEGRATION.md) and [integration/sunrise/NOTICE.md](integration/sunrise/NOTICE.md) for remaining upstream Horizon hunks.
 
 ## Writing a Mod Adapter
 
@@ -92,6 +92,6 @@ If you are building a separate Rust mod rewrite that talks to an existing NeoFor
 This repository separates licensing by component:
 
 - **Core crate (`src/`, `tests/`, `examples/`, `progress/`)**: [MIT License](LICENSE).
-- **Horizon integration patch & bridge (`integration/`)**: **LGPL-3.0-or-later** — see [integration/NOTICE.md](integration/NOTICE.md).
-- **Sunrise port (`integration/sunrise/`)**: its scripts are MIT. The patch combines LGPL and PolyForm Shield code and needs a licence change before it can be built on — see [integration/sunrise/NOTICE.md](integration/sunrise/NOTICE.md).
+- **Horizon integration patch & bridge (`integration/`)**: combined patch is **LGPL-3.0-or-later**; repository-authored NeoForge additions are dual-licensed **MIT OR LGPL-3.0-or-later** — see [integration/NOTICE.md](integration/NOTICE.md).
+- **Sunrise port (`integration/sunrise/`)**: its scripts are MIT; repository-authored NeoForge additions are offered under **MIT** (dual-licensed `MIT OR LGPL-3.0-or-later`); Sunrise modifications are offered under **PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0**. A small set of post-MIT upstream Horizon adapter hunks remain LGPL-3.0-or-later — see [integration/sunrise/NOTICE.md](integration/sunrise/NOTICE.md).
 - **Upstream references**: NeoForge source (`LGPL-2.1-only`) and Minecraft 1.21.1 classfiles were inspected for protocol layout and reference testing only; no upstream game binaries, assets, or proprietary source are redistributed. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
