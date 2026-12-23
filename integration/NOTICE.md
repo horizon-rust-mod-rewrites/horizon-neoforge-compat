@@ -1,18 +1,28 @@
 # Licensing notice for the Horizon integration patch
 
 `horizon-early-configuration.patch` contains modifications to Horizon and new
-Horizon engine integration source/tests. It is distributed under
-**GNU Lesser General Public License version 3 or (at your option) any later
-version (LGPL-3.0-or-later)**, consistent with Horizon's pinned workspace license
-and CONTRIBUTING.md. The compatibility repository's MIT license does not
-relicense these Horizon-derived changes or the upstream context in the patch.
+Horizon engine integration source/tests. As a combined patch against Horizon, it
+is distributed under **GNU Lesser General Public License version 3 or (at your
+option) any later version (LGPL-3.0-or-later)**, consistent with Horizon's
+pinned workspace license and CONTRIBUTING.md. The compatibility repository's MIT
+license does not relicense Horizon's upstream context or Horizon-derived code in
+the patch.
+
+**Dual-license grant for repository-authored NeoForge additions:** The original
+NeoForge integration modules, hooks, and tests authored in this repository (and
+ported into `integration/sunrise/sunrise-neoforge.patch`) are offered by their
+copyright holders under **MIT OR LGPL-3.0-or-later**. Recipients may use those
+repository-authored additions under the MIT license (including for the Sunrise
+port) or under LGPL-3.0-or-later (for Horizon). Upstream Horizon context and any
+Horizon-derived code remain under their respective upstream licenses.
 
 Upstream: https://github.com/rdbtCVS/horizon
 Source revision: ae632edf48f6cae3ba52a5c81523ec712488c9cc
 Original authors/copyright: the Horizon contributors, as recorded in the upstream
 source history and notices. Preserve those attributions and upstream notices when
 applying or redistributing. Integration additions were AI-assisted, 2026; no
-upstream endorsement, authorship transfer or blanket MIT relicensing is implied.
+upstream endorsement, authorship transfer or blanket MIT relicensing of upstream
+Horizon code is implied.
 
 Copies of the upstream LGPL-3.0 text and incorporated GPL-3.0 text are provided
 unchanged under `LICENSES/`. The patch is editable corresponding modification

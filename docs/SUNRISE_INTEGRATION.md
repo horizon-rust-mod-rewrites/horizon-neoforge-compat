@@ -1,6 +1,6 @@
 # Sunrise integration
 
-> **Status: ported, licence open.** The patched engine and the unchanged companion build and pass
+> **Status: ported (NeoForge layer dual-licensed MIT / LGPL-3.0-or-later; see NOTICE for remaining upstream Horizon hunks).** The patched engine and the unchanged companion build and pass
 > the engine suites, and the same tests join an isolated NeoForge 21.1.248 server (see "Live
 > tests"). No Sunrise *window* has joined one. The tracker in this repository is about Horizon.
 
@@ -16,7 +16,10 @@ adapter is therefore ported from Horizon `ae632edf48f6cae3ba52a5c81523ec712488c9
 server side and without the versions a 1.21.1 join does not need.
 
 Read [integration/sunrise/NOTICE.md](../integration/sunrise/NOTICE.md) before distributing
-anything: the licences involved do not fit together until the LGPL parts are also offered under MIT.
+anything: this repository's NeoForge integration layer is dual-licensed `MIT OR LGPL-3.0-or-later`
+and the Sunrise modifications are offered under PolyForm Shield 1.0.0 with the Sunrise Additional
+Terms 1.0, while a small set of post-MIT upstream Horizon adapter hunks listed in
+`PROVENANCE.md` remain LGPL-3.0-or-later.
 
 ## Files
 
